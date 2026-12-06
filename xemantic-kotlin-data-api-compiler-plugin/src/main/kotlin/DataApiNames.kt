@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,15 +32,13 @@ internal val DATA_API_ANNOTATION_FQ_NAME: FqName = DATA_API_PACKAGE.child(Name.i
 internal val DATA_API_ANNOTATION_CLASS_ID: ClassId =
     ClassId(DATA_API_PACKAGE, Name.identifier("DataApi"))
 
-/**
- * The `@DslMarker` annotation stamped on every generated `Builder`, confining a builder DSL block
- * to its own receiver instead of letting an unresolved assignment fall through to the enclosing
- * builder.
- */
-internal val DATA_API_DSL_ANNOTATION_CLASS_ID: ClassId =
-    ClassId(DATA_API_PACKAGE, Name.identifier("DataApiDsl"))
+/** The marker the symbol processor puts on every builder it writes as source. */
+internal val DATA_API_BUILDER_ANNOTATION_FQ_NAME: FqName =
+    DATA_API_PACKAGE.child(Name.identifier("DataApiBuilder"))
 
-internal val BUILDER_NAME: Name = Name.identifier("Builder")
+/** The function standing in, in generated source, for a body this plugin writes. */
+internal val GENERATED_BY_COMPILER_PLUGIN_FQ_NAME: FqName =
+    DATA_API_PACKAGE.child(Name.identifier("generatedByCompilerPlugin"))
 
 /**
  * The name of the private `Builder` flag recording that [property] was assigned, generated for

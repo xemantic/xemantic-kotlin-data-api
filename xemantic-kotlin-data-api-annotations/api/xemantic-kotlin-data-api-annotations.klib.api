@@ -1,0 +1,21 @@
+// Klib ABI Dump
+// Targets: [iosArm64, iosSimulatorArm64, iosX64, js, linuxArm64, linuxX64, macosArm64, mingwX64, tvosArm64, tvosSimulatorArm64, wasmJs, wasmWasi, watchosArm64, watchosDeviceArm64, watchosSimulatorArm64]
+// Rendering settings:
+// - Signature version: 2
+// - Show manifest properties: true
+// - Show declarations: true
+
+// Library unique name: <com.xemantic.kotlin:xemantic-kotlin-data-api-annotations>
+open annotation class com.xemantic.kotlin.data.api/DataApi : kotlin/Annotation { // com.xemantic.kotlin.data.api/DataApi|null[0]
+    constructor <init>() // com.xemantic.kotlin.data.api/DataApi.<init>|<init>(){}[0]
+}
+
+open annotation class com.xemantic.kotlin.data.api/DataApiBuilder : kotlin/Annotation { // com.xemantic.kotlin.data.api/DataApiBuilder|null[0]
+    constructor <init>() // com.xemantic.kotlin.data.api/DataApiBuilder.<init>|<init>(){}[0]
+}
+
+open annotation class com.xemantic.kotlin.data.api/DataApiDsl : kotlin/Annotation { // com.xemantic.kotlin.data.api/DataApiDsl|null[0]
+    constructor <init>() // com.xemantic.kotlin.data.api/DataApiDsl.<init>|<init>(){}[0]
+}
+
+final fun com.xemantic.kotlin.data.api/generatedByCompilerPlugin(): kotlin/Nothing // com.xemantic.kotlin.data.api/generatedByCompilerPlugin|generatedByCompilerPlugin(){}[0]

@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,23 +31,22 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 
 /**
- * Lowers the visibility of the constructors of every `@DataApi`-annotated class to `private`, so
- * that instances can only be created through the generated builder (the nested `Builder` and the
- * factory function synthesized by [DataApiBuilderGenerator]) rather than directly. Every
- * constructor is lowered, not just the primary one: a secondary constructor left public would hand
- * callers a construction path bypassing the builder's validation.
+ * Lowers the visibility of the constructors of every `@DataApi`-annotated class to `internal`, so
+ * that outside its module an instance can only be created through the generated builder DSL.
+ * Every constructor is lowered, not just the primary one: a secondary constructor left public
+ * would hand callers a construction path bypassing the builder's validation.
  *
- * `private` rather than `internal`, because `internal` is a Kotlin-only boundary: the JVM backend
- * emits an internal constructor as `ACC_PUBLIC` (unlike an internal *function*, a constructor
- * cannot be name-mangled), leaving the positional constructor callable from Java and so still part
- * of the binary API this plugin exists to retire. The generated `build()` reaches the private
- * constructor from the nested `Builder` through the synthetic accessor the JVM backend generates
- * for exactly this pattern.
+ * `internal` rather than `private`, and the JVM backend forces it. The builder is source the
+ * symbol processor writes into a file of its own, while `SyntheticAccessorLowering` is a
+ * *per-file* phase, able to synthesize the accessor that reaches a `private` constructor only for
+ * a caller in the **same file** — left `private`, the backend fails outright with an
+ * `AssertionError` in `SyntheticAccessorTransformer.save`. The price is that `internal` is a
+ * Kotlin-only boundary: the JVM emits an internal constructor as `ACC_PUBLIC` (unlike an internal
+ * *function*, a constructor cannot be name-mangled), so Java code can still call it positionally.
  *
  * A class whose shape the plugin cannot generate for keeps its constructors as declared — see
- * [dataApiViolation]. It has no builder to be constructed through, so privatizing it would leave it
- * with no construction path at all, and every call site and subclass would report an inaccessible
- * constructor on top of the one diagnostic explaining what is actually wrong.
+ * [dataApiViolation] — so that the diagnostic explaining what is wrong is not joined by one for
+ * every call site of a constructor that stopped being accessible.
  */
 class DataApiStatusTransformer(
     session: FirSession
@@ -65,8 +64,11 @@ class DataApiStatusTransformer(
         if (containingClass !is FirClassSymbol<*>) return status
         if (!session.predicateBasedProvider.matches(PREDICATE, containingClass)) return status
         if (containingClass.dataApiViolation(session) != null) return status
-        return if (status.visibility == Visibilities.Private) status
-        else status.transform(visibility = Visibilities.Private)
+        // Never *raised*: a constructor declared `private` or `protected` stays what it was.
+        // Tested by what it must not be rather than by `Public`, because a constructor declaring
+        // no modifier has no visibility at all yet at the point statuses are transformed
+        return if (status.visibility in ALREADY_LOWERED) status
+        else status.transform(visibility = Visibilities.Internal)
     }
 
     override fun FirDeclarationPredicateRegistrar.registerPredicates() {
@@ -74,6 +76,9 @@ class DataApiStatusTransformer(
     }
 
     private companion object {
+        val ALREADY_LOWERED = setOf(
+            Visibilities.Internal, Visibilities.Protected, Visibilities.Private
+        )
         val PREDICATE: DeclarationPredicate =
             DeclarationPredicate.create { annotated(DATA_API_ANNOTATION_FQ_NAME) }
     }

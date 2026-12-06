@@ -41,7 +41,7 @@ The constructor is still the API; Poko just relieves it of the `data` keyword's 
 
 ## `@DataApi`: replace construction
 
-`@DataApi` lowers every constructor to `private` and generates the builder, the factory
+`@DataApi` lowers every constructor to `internal` and generates the builder, the factory
 function, and `copy(block)` — plus the same three functions Poko generates.
 Because no caller holds a positional constructor call, parameter order stops being API,
 and `copy` — the member Poko had to drop — comes back safely in block form.
@@ -68,7 +68,7 @@ the payload it describes.
 
 | | Poko | `@DataApi` |
 | --- | --- | --- |
-| construction path | the declared constructor, public as written | generated builder DSL; every constructor lowered to `private` |
+| construction path | the declared constructor, public as written | generated builder DSL; every constructor lowered to `internal` |
 | `equals` / `hashCode` / `toString` | generated, individually selectable | generated as a bundle |
 | `copy` | not generated | generated as `copy(block)`, routed through validation |
 | destructuring (`componentN`) | not generated | not generated |
@@ -76,19 +76,20 @@ the payload it describes.
 | required properties | enforced by the compiler at every call site | validated at `build()`, all missing ones reported at once |
 | distinctive knobs | custom annotation, `@Poko.Skip`, `@Poko.ReadArrayContent` | derived defaults, unset-vs-`null`, visibility mirroring, generic builders, sealed-leaf factories |
 | kotlinx.serialization | orthogonal | composes by generating no companion object |
-| IDE (K2) | resolves, with generation hints and checkers, behind a registry flag; `firIdeMode` to dial back | resolves the whole generated DSL behind the same registry flag; `firIdeMode` to dial back |
+| documentation | the class is its own documentation | property KDoc is carried over to the generated builder |
+| build setup | a compiler plugin | a compiler plugin plus a KSP symbol processor |
+| IDE (K2) | resolves, with generation hints and checkers, behind a registry flag; `firIdeMode` to dial back | the builder DSL is generated source, resolved with no IDE setup |
 | targets and license | all Kotlin Multiplatform targets, Apache-2.0 | all Kotlin Multiplatform targets, Apache-2.0 |
 
 ## Maturity
 
 Poko has been maintained since 2020 — originally under the name *ExtraCare* — and tracks every
 Kotlin compiler release with an explicit compatibility table reaching from Kotlin 1.3 to 2.4.
-The IDE story is now much the same for both:
-with the `kotlin.k2.only.bundled.compiler.plugins.enabled` registry option disabled, K2 IntelliJ
-runs either plugin, and both expose a `firIdeMode` to turn their FIR extensions back down when it
-cannot ([details](../README.md#ide-support)).
-What Poko still has and this library does not is the record of having followed the compiler across
-seven years of releases — which is precisely the risk that mode exists to absorb.
+The IDE story differs: Poko generates only overrides of inherited members, which an IDE resolves
+whether or not it runs the plugin, while `@DataApi` introduces new names — and writes them as
+source for that reason ([details](../README.md#ide-support)).
+What Poko has and this library does not is the record of having followed the compiler across
+seven years of releases.
 If you need a battle-tested plugin today and can live within a public constructor,
 Poko is the safer choice.
 

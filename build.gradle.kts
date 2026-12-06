@@ -25,14 +25,10 @@ plugins {
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.maven.publish) apply false
     alias(libs.plugins.dokka) apply false
-    alias(libs.plugins.kotlinx.binary.compatibility.validator) apply false
     alias(libs.plugins.version.catalog.update)
     alias(libs.plugins.jreleaser)
     alias(libs.plugins.xemantic.conventions)
-    id("xemantic.data.api.kotlinc.compat")
 }
-
-group = "com.xemantic.kotlin"
 
 xemantic {
     description = "API-friendly data classes for Kotlin"
@@ -63,6 +59,20 @@ allprojects {
 }
 
 subprojects {
+
+    // A repository inside the build directory, holding exactly what a release would publish. The
+    // Gradle plugin's functional tests resolve the whole toolchain from it, the way a consumer
+    // resolves it from Maven Central: see xemantic-kotlin-data-api-gradle-plugin/build.gradle.kts
+    plugins.withId("maven-publish") {
+        configure<PublishingExtension> {
+            repositories {
+                maven {
+                    name = "functionalTest"
+                    url = uri(rootProject.layout.buildDirectory.dir("functional-test-repo"))
+                }
+            }
+        }
+    }
 
     plugins.withId("com.vanniktech.maven.publish.base") {
         configure<MavenPublishBaseExtension> {
@@ -130,12 +140,12 @@ subprojects {
 
 // version-catalog-update rewrites gradle/libs.versions.toml in place; with keepUnusedVersions =
 // false it deletes any version not referenced by a [libraries]/[plugins] entry. kotlinTarget and
-// javaTarget are read only from build scripts (libs.versions.*/findVersion in build-logic), and
-// `asm` is a standalone pin referenced by neither — so all three are kept to survive the rewrite.
+// javaTarget are read only from build scripts (libs.versions.*/findVersion in build-logic), so
+// both are kept to survive the rewrite.
 versionCatalogUpdate {
     sortByKey = false
     keep {
-        versions = setOf("kotlinTarget", "javaTarget", "asm")
+        versions = setOf("kotlinTarget", "javaTarget")
         keepUnusedVersions = false
     }
 }

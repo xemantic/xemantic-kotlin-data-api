@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@ package com.xemantic.kotlin.data.api.compiler
 import org.jetbrains.kotlin.GeneratedDeclarationKey
 
 /**
- * Marks every FIR/IR declaration synthesized by the `@DataApi` plugin (the nested `Builder`, the
- * factory functions, their members) so the IR backend can recognize them and fill in the bodies.
+ * Marks every FIR/IR declaration synthesized by the `@DataApi` plugin, so that the IR backend can
+ * recognize the ones it has to write a body for.
  */
 object DataApiPluginKey : GeneratedDeclarationKey()

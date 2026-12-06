@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,56 +17,26 @@
 package com.xemantic.kotlin.data.api.compiler
 
 import org.jetbrains.kotlin.compiler.plugin.AbstractCliOption
-import org.jetbrains.kotlin.compiler.plugin.CliOption
 import org.jetbrains.kotlin.compiler.plugin.CliOptionProcessingException
 import org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
-import org.jetbrains.kotlin.config.CompilerConfigurationKey
 
 /**
- * The configured [DataApiFirIdeMode], absent when the consumer did not pick one — in which case
- * [DataApiFirIdeMode.DEFAULT] applies.
- */
-val FIR_IDE_MODE_KEY: CompilerConfigurationKey<DataApiFirIdeMode> =
-    CompilerConfigurationKey.create("@DataApi FIR extensions to run in the IDE")
-
-/**
- * Declares the command line options accepted by the plugin.
+ * The plugin takes no options, but it has to have a command line processor all the same: the
+ * compiler pairs a registrar with one by plugin id, and fails the compilation when it finds none.
  */
 @OptIn(ExperimentalCompilerApi::class)
 class DataApiCommandLineProcessor : CommandLineProcessor {
 
     override val pluginId: String = DATA_API_PLUGIN_ID
 
-    override val pluginOptions: Collection<AbstractCliOption> = listOf(FIR_IDE_MODE_OPTION)
+    override val pluginOptions: Collection<AbstractCliOption> = emptyList()
 
     override fun processOption(
         option: AbstractCliOption,
         value: String,
         configuration: CompilerConfiguration
-    ) {
-        when (option) {
-            FIR_IDE_MODE_OPTION -> configuration.put(
-                FIR_IDE_MODE_KEY,
-                DataApiFirIdeMode.ofCliValue(value) ?: throw CliOptionProcessingException(
-                    "Unknown '$FIR_IDE_MODE_OPTION_NAME' value: '$value', " +
-                        "expected one of: ${DataApiFirIdeMode.cliValues}"
-                )
-            )
-            else -> throw CliOptionProcessingException("Unknown option: ${option.optionName}")
-        }
-    }
+    ): Unit = throw CliOptionProcessingException("Unknown option: ${option.optionName}")
 
 }
-
-internal const val FIR_IDE_MODE_OPTION_NAME = "firIdeMode"
-
-private val FIR_IDE_MODE_OPTION = CliOption(
-    optionName = FIR_IDE_MODE_OPTION_NAME,
-    valueDescription = DataApiFirIdeMode.cliValues,
-    description = "which FIR extensions to run in a non-CLI (IDE) session; " +
-        "a CLI compilation always runs all of them",
-    required = false,
-    allowMultipleOccurrences = false
-)

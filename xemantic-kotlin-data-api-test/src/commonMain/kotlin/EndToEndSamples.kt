@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,15 +19,12 @@ package com.xemantic.kotlin.data.api.test
 import com.xemantic.kotlin.data.api.DataApi
 
 /**
- * A sample `@DataApi` class for the end-to-end test. The compiler plugin lowers the primary
- * constructor to `private` and synthesizes a nested `Person.Builder` plus a top-level
- * `Person(block)` factory function into this module.
+ * A sample `@DataApi` class for the end-to-end test. The symbol processor writes a `PersonBuilder`,
+ * a `Person(block)` factory function and a `copy` extension into this module, and the compiler
+ * plugin lowers the primary constructor to `internal` and completes what the processor declared.
  */
 @DataApi
-class Person(
-    val name: String,
-    val age: Int?
-)
+class Person(val name: String, val age: Int?)
 
 /**
  * A sample `@DataApi` class with two required properties (`id`, `email`) separated by a nullable
@@ -35,6 +32,7 @@ class Person(
  * constructor-declaration order while skipping the intervening nullable property.
  */
 @DataApi
+@Suppress("unused") // test is not asserting nickname and email
 class Account(
     val id: String,
     val nickname: String?,
@@ -58,11 +56,11 @@ class Server(
 
 /**
  * A sample `@DataApi` class with non-public primary constructor properties, used to assert that
- * the generated `Builder` re-exposes each one at the *declared* visibility rather than turning it
+ * the generated builder re-exposes each one at the *declared* visibility rather than turning it
  * into a publicly settable property — which would let any caller assign what the author hid.
  *
- * [salt] is private, so only the builder's own `build` can read it and only the generated `copy`
- * can carry it over; nothing in the DSL can assign it.
+ * [salt] is private, so nothing in the DSL can assign it and it always holds its declared default
+ * — `copy` included, which cannot read it from a file of its own and so does not carry it over.
  */
 @DataApi
 class Credentials(
@@ -87,13 +85,14 @@ class Session(
     val user: String?
 ) {
 
+    @Suppress("unused") // not used in test
     constructor() : this("anonymous", null)
 
 }
 
 /**
  * A sample `@DataApi` class whose property type is itself a `@DataApi` class ([Address]), used to
- * exercise nested builder DSLs: each `@DataApi` type contributes its own `Builder` and factory
+ * exercise nested builder DSLs: each `@DataApi` type contributes its own builder and factory
  * function, so an outer builder property can be assigned via the inner type's `{ }` DSL.
  */
 @DataApi
@@ -104,10 +103,7 @@ class Company(
 )
 
 @DataApi
-class Address(
-    val street: String,
-    val city: String
-)
+class Address(val street: String, val city: String)
 
 /**
  * A sample `@DataApi` class declaring a *typed* `equals` helper, which is an overload rather than
@@ -119,6 +115,7 @@ class Money(
     val cents: Long
 ) {
 
+    @Suppress("CovariantEquals") // to prove the plugin still generates equals(Any?) when an overload
     fun equals(other: Money): Boolean = cents == other.cents
 
 }
@@ -129,9 +126,7 @@ class Money(
  * one (the same rule the Kotlin compiler applies to `data` classes).
  */
 @DataApi
-class Tag(
-    val name: String
-) {
+class Tag(val name: String) {
 
     override fun toString(): String = "#$name"
 
@@ -147,9 +142,7 @@ typealias Anything = Any
  * the parameter type, whose spelling here is not `Any` at all.
  */
 @DataApi
-class Alias(
-    val value: String
-) {
+class Alias(val value: String) {
 
     override fun equals(other: Anything?): Boolean = other is Alias && other.value == value
 
@@ -159,14 +152,12 @@ class Alias(
 
 /**
  * A `@DataApi` class whose name is also the name of one of the members the plugin generates — legal
- * Kotlin, if unidiomatic. Its factory function is named after it and so collides by name with the
- * `copy` generated into every `@DataApi` class; only *where* each was generated tells them apart.
+ * Kotlin, if unidiomatic. Its factory function is named after it and so shares a name with the
+ * `copy` extension generated for every `@DataApi` class; only their receivers tell them apart.
  */
 @Suppress("ClassName")
 @DataApi
-class copy(
-    val x: Int
-)
+class copy(val x: Int)
 
 /**
  * A sample `@DataApi` class with an array property, whose `hashCode` and `toString` must hash and
@@ -174,6 +165,4 @@ class copy(
  * what the array's own inherited `hashCode` would give.
  */
 @DataApi
-class Blob(
-    val data: ByteArray
-)
+class Blob(val data: ByteArray)

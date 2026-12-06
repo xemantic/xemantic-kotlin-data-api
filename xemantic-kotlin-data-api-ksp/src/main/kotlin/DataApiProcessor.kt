@@ -1,0 +1,239 @@
+/*
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.xemantic.kotlin.data.api.ksp
+
+import com.google.devtools.ksp.getVisibility
+import com.google.devtools.ksp.processing.Dependencies
+import com.google.devtools.ksp.processing.Resolver
+import com.google.devtools.ksp.processing.SymbolProcessor
+import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
+import com.google.devtools.ksp.processing.SymbolProcessorProvider
+import com.google.devtools.ksp.symbol.KSAnnotated
+import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSTypeParameter
+import com.google.devtools.ksp.symbol.KSValueParameter
+import com.google.devtools.ksp.symbol.Visibility
+
+/** The fully qualified name of the annotation this processor acts on. */
+internal const val DATA_API_ANNOTATION = "com.xemantic.kotlin.data.api.DataApi"
+
+class DataApiProcessorProvider : SymbolProcessorProvider {
+
+    override fun create(environment: SymbolProcessorEnvironment): SymbolProcessor =
+        DataApiProcessor(environment)
+
+}
+
+/**
+ * Generates the builder DSL of every `@DataApi` class: a top-level `<Name>Builder`, a top-level
+ * factory function named after the class, and a `copy` extension.
+ *
+ * The builder is a *sibling* of the annotated class rather than nested in it, because a
+ * symbol processor can only add new declarations, never members to an existing class. Being real
+ * source rather than synthesized declarations is the point: the IDE indexes it with no plugin of
+ * its own, and — the reason for the whole arrangement — every property can carry the KDoc its
+ * author wrote, which the compiler could never have handed to a consumer, Kotlin metadata having
+ * nowhere to put documentation.
+ *
+ * What the file looks like is in `DataApiSource.kt`, written as the text it produces.
+ */
+class DataApiProcessor(
+    private val environment: SymbolProcessorEnvironment
+) : SymbolProcessor {
+
+    override fun process(resolver: Resolver): List<KSAnnotated> {
+        resolver
+            // in depth, so that a local class is reached and rejected rather than silently skipped
+            .getSymbolsWithAnnotation(DATA_API_ANNOTATION, inDepth = true)
+            .filterIsInstance<KSClassDeclaration>()
+            .forEach { declaration ->
+                val violation = declaration.dataApiViolation { resolver.declares(declaration, it) }
+                // reported *and* skipped: generation runs long before anything reads a diagnostic,
+                // so a half-generated unsupported class buries the one message the user needs
+                if (violation != null) environment.logger.error(violation, declaration)
+                else declaration.generate(resolver)
+            }
+        return emptyList()
+    }
+
+    private fun KSClassDeclaration.generate(resolver: Resolver) {
+        val packageName = packageName.asString()
+        val model = DataApiClass(
+            declaration = this,
+            explicitApi = environment.options[EXPLICIT_API_OPTION].toBoolean(),
+            imports = Imports(packageName) { resolver.declares(this, it) }
+        )
+        environment.codeGenerator
+            .createNewFile(
+                dependencies = Dependencies(
+                    aggregating = false,
+                    sources = listOfNotNull(containingFile).toTypedArray()
+                ),
+                packageName = packageName,
+                fileName = model.builderName
+            )
+            .writer()
+            .use { it.write(model.source()) }
+    }
+
+}
+
+/** Whether the package of [sibling] declares a class of the given simple name. */
+private fun Resolver.declares(sibling: KSClassDeclaration, simpleName: String): Boolean {
+    val name = getKSNameFromString("${sibling.packageName.asString()}.$simpleName")
+    return getClassDeclarationByName(name) != null
+}
+
+/**
+ * Everything the generated file needs to know about one `@DataApi` class, resolved once, with
+ * every type already spelled the way the file will write it.
+ *
+ * The type parameters are mirrored onto the builder — a sibling class cannot use the annotated
+ * class's own — bounds included, so `<T : Comparable<T>>` is carried across.
+ */
+internal class DataApiClass(
+    val declaration: KSClassDeclaration,
+    explicitApi: Boolean,
+    val imports: Imports
+) {
+
+    /** `public`, where the module's explicit API mode asks for it to be spelled out — see [EXPLICIT_API_OPTION]. */
+    val public: String = if (explicitApi) "public " else ""
+
+    val packageName: String = declaration.packageName.asString()
+
+    val name: String = declaration.simpleName.asString()
+
+    /** The name within the package, `Outer.Inner` for a nested class: what a KDoc link names. */
+    val relativeName: String = declaration.relativeName
+
+    val builderName: String = declaration.builderName
+
+    init {
+        // claimed before any property type is rendered, so that the names the templates spell
+        // out are the ones a clashing user type has to give way to
+        declaration.typeParameters.forEach { imports.reserve(it.name.asString()) }
+        imports.nameOf(packageName, relativeName)
+        imports.nameOf(packageName, builderName)
+        listOf("DataApiBuilder", "DataApiDsl", "generatedByCompilerPlugin").forEach {
+            imports.nameOf(ANNOTATIONS_PACKAGE, it)
+        }
+        imports.nameOf("kotlin", "Unit")
+    }
+
+    /**
+     * The type parameters as declared, `<T : Comparable<T>, V>`, with a leading space for where a
+     * function puts them, or empty. Variance is dropped: the builder both reads and writes each.
+     */
+    val typeParameters: String = declaration.typeParameters.source { it.sourceWithBound() }
+
+    /** The type parameters as arguments, `<T, V>`, or empty. */
+    val typeArguments: String = declaration.typeParameters.source { it.name.asString().escaped() }
+
+    /** The bounds of a type parameter declaring more than one, as a `where` clause, or empty. */
+    val whereClause: String = declaration.typeParameters
+        .flatMap { parameter ->
+            val bounds = parameter.explicitBounds()
+            if (bounds.size < 2) emptyList()
+            else bounds.map { "${parameter.name.asString().escaped()} : $it" }
+        }
+        .let { if (it.isEmpty()) "" else " where ${it.joinToString()}" }
+
+    /** The annotated type as the generated file refers to it, `Response<T>` rather than `Response`. */
+    val classType: String = imports.nameOf(packageName, relativeName) + typeArguments
+
+    /**
+     * What the factory of a nested class extends, followed by the dot — `Outer.Companion.` — or
+     * empty for a top-level class, whose factory is a plain function.
+     */
+    val factoryReceiver: String = declaration.factoryHost()
+        ?.let { "${imports.nameOf(packageName, it.relativeName)}." }
+        .orEmpty()
+
+    val builderType: String = builderName.escaped() + typeArguments
+
+    val properties: List<DataApiProperty> = declaration.primaryConstructor!!.parameters
+        .map { DataApiProperty(it, imports) }
+
+    /** The KDoc of the annotated class, the source of every `@property` and `@param` tag. */
+    val kdoc: ClassKDoc? = parseClassKDoc(declaration.docString)
+
+    /** The KDoc written directly on each primary constructor property, keyed by property name. */
+    private val inlineDocs: Map<String, String?> = declaration.getAllProperties()
+        .associate { it.simpleName.asString() to it.docString }
+
+    /**
+     * Generated declarations carry the annotated class's visibility — the effective one, a public
+     * class nested in an internal one being internal: an `internal` class silently
+     * given a public factory would be a public entry point to a type deliberately kept out of the
+     * module's API, and an unexpected `apiCheck` failure.
+     *
+     * Like every modifier the model hands to the templates, it carries its trailing space, so
+     * that an omitted `public` leaves nothing behind.
+     */
+    val visibility: String =
+        if (declaration.enclosingChain().any { it.getVisibility() == Visibility.INTERNAL }) {
+            "internal "
+        } else public
+
+    private val propertyVisibilities: Map<String, Visibility> = declaration.getAllProperties()
+        .associate { it.simpleName.asString() to it.getVisibility() }
+
+    /**
+     * The builder mirrors each property at its *declared* visibility, so that an `internal`
+     * property does not become publicly settable through the DSL.
+     */
+    fun visibilityOf(property: DataApiProperty): String =
+        when (propertyVisibilities[property.name]) {
+            Visibility.PUBLIC -> public
+            Visibility.INTERNAL -> "internal "
+            // anything the author hid is assignable by nothing at all — not even the DSL — which is
+            // why such a property is required to have a default
+            else -> "private "
+        }
+
+    fun docOf(property: DataApiProperty): String? =
+        builderPropertyDoc(inlineDocs[property.name], kdoc, property.name)
+
+    private fun KSTypeParameter.explicitBounds(): List<String> = bounds
+        .map { it.resolve() }
+        .filterNot { it.isImplicitBound() }
+        .map { it.source(imports) }
+        .toList()
+
+    private fun KSTypeParameter.sourceWithBound(): String {
+        val name = name.asString().escaped()
+        return explicitBounds().singleOrNull()?.let { "$name : $it" } ?: name
+    }
+
+    private fun List<KSTypeParameter>.source(transform: (KSTypeParameter) -> String): String =
+        if (isEmpty()) "" else joinToString(prefix = "<", postfix = ">", transform = transform)
+
+}
+
+/** One primary constructor property, as the generated builder mirrors it. */
+internal class DataApiProperty(
+    parameter: KSValueParameter,
+    imports: Imports
+) {
+
+    val name: String = parameter.name!!.asString()
+
+    /** The builder holds every property nullable, whatever the constructor declared. */
+    val nullableType: String = parameter.type.resolve().makeNullable().source(imports)
+
+}

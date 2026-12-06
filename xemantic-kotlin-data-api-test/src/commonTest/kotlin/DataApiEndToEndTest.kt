@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,13 +23,16 @@ import kotlin.test.Test
 import kotlin.test.assertFailsWith
 
 /** The `data` class counterpart of [Blob] — the behavior the plugin has to reproduce. */
-private data class ReferenceBlob(val data: ByteArray)
+private data class ReferenceBlob(
+    @Suppress("ArrayInDataClass")
+    val data: ByteArray
+)
 
 /**
- * Exercises the `@DataApi` toolchain on every target: the compiler plugin must have synthesized a
- * nested `Person.Builder` plus a `Person(block)` factory function (FIR) and generated their bodies
- * (IR), all in this same module. The constructor-privatization half is asserted via reflection in
- * the JVM-only `DataApiReflectionTest`.
+ * Exercises the `@DataApi` toolchain on every target: the symbol processor must have written a
+ * `PersonBuilder`, a `Person(block)` factory function and a `copy` extension as source, and the
+ * compiler plugin must have completed them, all in this same module. The constructor-lowering half
+ * is asserted via reflection in the JVM-only `DataApiReflectionTest`.
  */
 class DataApiEndToEndTest {
 
@@ -40,21 +43,6 @@ class DataApiEndToEndTest {
             name = "Ada"
             age = 36
         }
-
-        // then
-        person should {
-            have(name == "Ada")
-            have(age == 36)
-        }
-    }
-
-    @Test
-    fun `should be able to use the nested Builder directly`() {
-        // when
-        val person = Person.Builder().apply {
-            name = "Ada"
-            age = 36
-        }.build()
 
         // then
         person should {
@@ -79,42 +67,31 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should fail when missing a required property in builder DSL`() {
-        // when
-        val exception = assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<IllegalArgumentException> {
             Person {
                 age = 42
             }
-        }
-
-        // then
-        exception should {
+        } should {
             have(message == "Cannot build Person: missing required properties [name]")
         }
     }
 
     @Test
     fun `should report all the missing required properties at once`() {
-        // when
-        val exception = assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<IllegalArgumentException> {
             Address {}
-        }
-
-        // then
-        exception should {
+        } should {
             have(message == "Cannot build Address: missing required properties [street, city]")
         }
     }
 
     @Test
     fun `should report required properties in declaration order skipping a nullable one between them`() {
-        // when
-        val exception = assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<IllegalArgumentException> {
             Account {}
-        }
-
-        // then: declaration order is preserved and the intervening nullable `nickname` is excluded
-        exception should {
+        } should {
             have(message == "Cannot build Account: missing required properties [id, email]")
+            // declaration order is preserved and the intervening nullable `nickname` is excluded
         }
     }
 
@@ -164,17 +141,14 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should reject a missing required nested DataApi property`() {
-        // when
-        val exception = assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<IllegalArgumentException> {
             Company {
                 name = "Xemantic"
             }
-        }
-
-        // then: only the unset, non-nullable property is reported — the set `name` and the
-        // nullable `branch` are excluded
-        exception should {
+        } should {
             have(message == "Cannot build Company: missing required properties [headquarters]")
+            // only the unset, non-nullable property is reported — the set `name` and the
+            // nullable `branch` are excluded
         }
     }
 
@@ -233,14 +207,11 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should not report a defaulted property as missing`() {
-        // when
-        val exception = assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<IllegalArgumentException> {
             Server {}
-        }
-
-        // then: only `host`, the sole property without a default, is required
-        exception should {
+        } should {
             have(message == "Cannot build Server: missing required properties [host]")
+            // then: only `host`, the sole property without a default, is required
         }
     }
 
@@ -262,15 +233,12 @@ class DataApiEndToEndTest {
     @Test
     fun `should report a defaulted non-nullable property explicitly set to null as missing`() {
         // when: a default cannot rescue an explicit null on a non-nullable property
-        val exception = assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<IllegalArgumentException> {
             Server {
                 host = "xemantic.com"
                 port = null
             }
-        }
-
-        // then
-        exception should {
+        } should {
             have(message == "Cannot build Server: missing required properties [port]")
         }
     }
@@ -623,14 +591,15 @@ class DataApiEndToEndTest {
     }
 
     @Test
-    fun `should carry a private property over when copying`() {
+    fun `should give a private property its declared default when copying`() {
         // given
         val credentials = Credentials {
             user = "ada"
             token = "s3cret"
         }
 
-        // when: nothing outside the builder can assign `salt`, so copy must carry it over itself
+        // when: `copy` lives in the builder's file and cannot read `salt`, so the copy takes the
+        // declared default — the only value `salt` can hold, nothing being able to assign it
         val rotated = credentials.copy {
             token = "rotated"
         }

@@ -24,8 +24,8 @@ import kotlin.test.assertFailsWith
 
 /**
  * A generic `@DataApi` class gets the same DSL as a non-generic one, with the type arguments flowing
- * through the generated `Builder`, factory function and `copy` — each of which has to state them in
- * terms of different type parameters (the builder's own copies, the factory's own, and the class's).
+ * through the generated builder, factory function and `copy` — each of which has to state them in
+ * terms of type parameters of its own.
  */
 class DataApiGenericsTest {
 
@@ -57,18 +57,6 @@ class DataApiGenericsTest {
             have(data == "payload")
             have(error == null)
         }
-    }
-
-    @Test
-    fun `should keep a type argument through the nested Builder`() {
-        // when
-        val page = Page.Builder<String>().apply {
-            items = listOf("a", "b")
-        }.build()
-
-        // then
-        assert(page.items == listOf("a", "b"))
-        assert(page.next == null)
     }
 
     @Test

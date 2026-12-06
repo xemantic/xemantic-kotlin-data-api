@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,13 +35,7 @@ class DataApiCompilerPluginRegistrar : CompilerPluginRegistrar() {
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
-        // only the FIR side is gated: IR generation runs in the backend, which the IDE analyzer
-        // never reaches, so there is nothing there for a non-CLI session to be spared
-        FirExtensionRegistrarAdapter.registerExtension(
-            DataApiFirExtensionRegistrar(
-                configuration.get(FIR_IDE_MODE_KEY, DataApiFirIdeMode.DEFAULT)
-            )
-        )
+        FirExtensionRegistrarAdapter.registerExtension(DataApiFirExtensionRegistrar())
         IrGenerationExtension.registerExtension(DataApiIrGenerationExtension())
     }
 

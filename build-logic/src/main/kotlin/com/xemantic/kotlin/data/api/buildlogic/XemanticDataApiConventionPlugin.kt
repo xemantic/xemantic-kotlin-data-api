@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,6 +32,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptions
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
 import org.jetbrains.kotlin.powerassert.gradle.PowerAssertGradleExtension
 import org.jetbrains.kotlin.powerassert.gradle.PowerAssertGradlePlugin
 
@@ -68,6 +69,9 @@ private fun Project.doApply() {
         )
     }
 
+    // no module has Java sources, yet this is load-bearing: the Kotlin Gradle plugin validates
+    // `compileKotlin` against the JVM target of the (empty) `compileJava`, which otherwise
+    // defaults to the JDK running the build
     tasks.withType<JavaCompile> {
         options.release.set(javaTargetVersion.toInt())
     }
@@ -94,7 +98,9 @@ private fun KotlinMultiplatformExtension.doConfigure(
     compilerOptions {
         configureCommons(kotlinVersion)
     }
-    jvm {
+    // configures the JVM target a module declares rather than declaring one for it: which
+    // targets a module has is the module's own business, stated in its build script
+    targets.withType<KotlinJvmTarget>().configureEach {
         compilerOptions {
             configureJvm(jvmTargetVersion)
         }
