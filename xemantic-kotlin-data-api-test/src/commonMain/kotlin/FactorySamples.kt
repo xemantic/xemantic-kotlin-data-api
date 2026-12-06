@@ -63,8 +63,8 @@ internal class Ticket(
 /**
  * The shape an API payload model actually takes: a `@Serializable` polymorphic base whose variants
  * are `@DataApi` classes *nested* inside it. Each variant's DSL entry point is a function named
- * after it in `Payload`'s companion object, so `Payload.Base64 { … }` reads exactly as if it were
- * the constructor, and neither the base nor the variants have to declare a companion by hand.
+ * after it extending `Payload`'s companion object, so `Payload.Base64 { … }` reads exactly as if it
+ * were the constructor.
  */
 @Serializable
 sealed class Payload {
@@ -88,16 +88,15 @@ sealed class Payload {
         val title: String? = null
     ) : Payload()
 
-    // `Payload` is `@Serializable`, so kotlinx.serialization contributes `serializer()` to its
-    // companion; declaring the companion here is what lets `@DataApi` generate the variants'
-    // factory functions into the same object rather than a second, clashing one
+    // what the variants' factory functions extend; kotlinx.serialization contributes
+    // `serializer()` to this same object, `Payload` being `@Serializable`
     companion object
 
 }
 
 /**
- * A `@DataApi` class nested in an `object`, which cannot have a companion object — the factory is
- * generated as a member of the object itself, so `Registry.Entry { … }` still resolves.
+ * A `@DataApi` class nested in an `object`, which cannot have a companion object — the factory
+ * extends the object itself, so `Registry.Entry { … }` still resolves.
  */
 object Registry {
 
@@ -111,7 +110,7 @@ object Registry {
 
 /**
  * The third place a nested `@DataApi` class can sit: inside a *companion* object, which is an object
- * that cannot have a companion of its own either. Its factory therefore goes into that companion
+ * that cannot have a companion of its own either. Its factory therefore extends that companion
  * directly, alongside the factories of the classes nested in [Catalog] itself — and both resolve
  * through the enclosing class, so `Catalog.Item { … }` and `Catalog.Sku { … }` read the same.
  */

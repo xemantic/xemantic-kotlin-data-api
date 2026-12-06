@@ -7,7 +7,6 @@ build/
 ### IntelliJ IDEA ###
 /.idea/*
 !/.idea/copyright/
-!/.idea/kotlin-plugins.xml
 *.iws
 *.iml
 *.ipr

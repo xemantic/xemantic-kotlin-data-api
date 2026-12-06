@@ -26,6 +26,38 @@ dependencies {
     // as `implementation` would publish a hard dependency on this exact KGP-API version and drag
     // it onto every consumer's buildscript classpath
     compileOnly(libs.kotlin.gradle.plugin.api)
+    testImplementation(gradleTestKit())
+    testImplementation(libs.kotlin.test)
+    testImplementation(libs.xemantic.kotlin.test)
+}
+
+// The tests build real consumer projects with Gradle TestKit, resolving this plugin and the rest
+// of the toolchain from a repository inside the build directory — published there exactly as a
+// release publishes them — rather than through `withPluginClasspath()`: that puts the plugin on a
+// classloader which cannot see the Kotlin Gradle plugin a consumer applies, and it would leave the
+// coordinates the plugin resolves, which is most of what it does, untested.
+val functionalTestRepository = rootProject.layout.buildDirectory.dir("functional-test-repo")
+
+tasks.test {
+    listOf(
+        ":xemantic-kotlin-data-api-annotations",
+        ":xemantic-kotlin-data-api-compiler-plugin",
+        ":xemantic-kotlin-data-api-ksp",
+        ":xemantic-kotlin-data-api-gradle-plugin"
+    ).forEach {
+        dependsOn("$it:publishAllPublicationsToFunctionalTestRepository")
+    }
+    inputs.dir(functionalTestRepository)
+    val repository = functionalTestRepository.map { it.asFile.absolutePath }
+    val dataApiVersion = version.toString()
+    val kotlinVersion = libs.versions.kotlin.get()
+    val kspVersion = libs.versions.ksp.get()
+    doFirst {
+        systemProperty("functionalTest.repository", repository.get())
+        systemProperty("functionalTest.dataApiVersion", dataApiVersion)
+        systemProperty("functionalTest.kotlinVersion", kotlinVersion)
+        systemProperty("functionalTest.kspVersion", kspVersion)
+    }
 }
 
 gradlePlugin {
@@ -37,24 +69,14 @@ gradlePlugin {
     }
 }
 
-// The compiler plugin is published once per Kotlin compiler it was built against, so which
-// artifact a consumer needs depends on the Kotlin *they* build with. The set that exists is known
-// only at release time, so it is baked in here from the same file the release matrix reads.
-@Suppress("UNCHECKED_CAST")
-val kotlinCompilers: List<String> = groovy.json.JsonSlurper()
-    .parse(rootProject.layout.projectDirectory.file("gradle/kotlinc-compat.json").asFile)
-    .let { (it as Map<String, Any>)["kotlinCompilers"] as List<String> }
-
 // Generates a Version.kt holding the project version, so the plugin can reference the matching
 // compiler-plugin / annotations artifact coordinates of this build.
 val generateVersion = tasks.register("generateDataApiVersion") {
     description = "Generates Version.kt with the build version for resolving matching artifact coordinates"
     group = "build"
     val versionValue = version.toString()
-    val compilers = kotlinCompilers
     val outputDir = layout.buildDirectory.dir("generated/dataApiVersion/kotlin")
     inputs.property("version", versionValue)
-    inputs.property("kotlinCompilers", compilers)
     outputs.dir(outputDir)
     doLast {
         val file = outputDir.get()
@@ -65,10 +87,6 @@ val generateVersion = tasks.register("generateDataApiVersion") {
             package com.xemantic.kotlin.data.api.gradle
 
             internal const val DATA_API_VERSION: String = "$versionValue"
-
-            internal val SUPPORTED_KOTLIN_COMPILERS: Set<String> = setOf(
-            ${compilers.joinToString("\n") { "    \"$it\"," }}
-            )
             """.trimIndent() + "\n"
         )
     }

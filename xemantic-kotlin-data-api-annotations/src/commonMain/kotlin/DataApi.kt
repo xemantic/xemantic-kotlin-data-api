@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,21 +28,21 @@ package com.xemantic.kotlin.data.api
  * hidden, `copy` takes a builder block instead of positional arguments, no `componentN` is generated,
  * and adding a property is a purely additive change to the generated builder.
  *
- * The accompanying compiler plugin lowers the constructors to `private`
- * (so instances are created through the generated builder rather than directly), generates
- * a nested `Builder` and a factory function named after the class enabling the DSL form
- * `ClassName { property = value }`, and generates `equals`/`hashCode`/`toString` the way the
- * Kotlin compiler does for `data` classes.
+ * The accompanying symbol processor writes, as source, a builder — `ClassNameBuilder` — a factory
+ * function named after the class enabling the DSL form `ClassName { property = value }`, and a
+ * `copy` extension. The accompanying compiler plugin lowers the constructors to `internal` (so
+ * that outside the module instances are created through the builder rather than directly), and
+ * generates `equals`/`hashCode`/`toString` the way the Kotlin compiler does for `data` classes.
  *
- * The factory function is declared next to a top-level class, and in the enclosing type for a
- * nested one, so `Outer.Inner { … }` keeps reading as the constructor it replaces. The annotated
- * class needs no companion object of its own, which is what lets it be `@Serializable` without any
- * boilerplate.
+ * The factory function is declared next to a top-level class, and as an extension of the enclosing
+ * type's companion object for a nested one, so `Outer.Inner { … }` keeps reading as the constructor
+ * it replaces. A top-level class needs no companion object of its own, which is what lets it be
+ * `@Serializable` without any boilerplate.
  *
  * Applicable to a final, top-level or nested class with a primary constructor whose every parameter
- * declares a `val`/`var` property and none of which is a `vararg`, and which does not declare a
- * nested `Builder` of its own. The class may be generic, as long as its type parameters are
- * invariant and unbounded. Any other class is rejected at compile time with an explanation.
+ * declares a `val`/`var` property and none of which is a `vararg`. The class may be generic, as
+ * long as its type parameters are invariant. Any other class is rejected at build time with an
+ * explanation.
  */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.BINARY)

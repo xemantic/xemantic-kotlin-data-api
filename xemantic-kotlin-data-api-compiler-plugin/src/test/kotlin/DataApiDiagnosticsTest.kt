@@ -55,7 +55,7 @@ class DataApiDiagnosticsTest {
             class Outer {
                 @DataApi inner class Inner(val a: String)
             }
-            """
+            """.trimIndent()
         )
 
         // then
@@ -72,7 +72,7 @@ class DataApiDiagnosticsTest {
             fun declare() {
                 @DataApi class Local(val a: String)
             }
-            """
+            """.trimIndent()
         )
 
         // then
@@ -114,7 +114,7 @@ class DataApiDiagnosticsTest {
             @DataApi open class Shape(val id: String)
             class Circle : Shape("c")
             val direct = Shape("s")
-            """
+            """.trimIndent()
         )
 
         // then
@@ -169,42 +169,6 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
-    fun `should reject a bounded type parameter`() {
-        // given: the builder mirrors the class's type parameters onto its own, but bound providers
-        // run before any bound has a resolved type to copy
-        // when
-        val result = compile("@DataApi class Box<T : CharSequence>(val value: T)")
-
-        // then
-        result should {
-            have(
-                error == "'@DataApi' does not support a type parameter with an upper bound, " +
-                    "but 'T' declares one"
-            )
-        }
-    }
-
-    @Test
-    fun `should reject a class declaring its own Builder`() {
-        // when
-        val result = compile(
-            """
-            @DataApi class Person(val name: String) {
-                class Builder
-            }
-            """
-        )
-
-        // then
-        result should {
-            have(
-                error == "'@DataApi' generates a nested 'Builder' class, " +
-                    "but 'Person' already declares one"
-            )
-        }
-    }
-
-    @Test
     fun `should reject a class without a primary constructor`() {
         // when
         val result = compile(
@@ -212,7 +176,7 @@ class DataApiDiagnosticsTest {
             @DataApi class Person {
                 constructor(name: String)
             }
-            """
+            """.trimIndent()
         )
 
         // then
@@ -256,16 +220,16 @@ class DataApiDiagnosticsTest {
     @Test
     fun `should reject a private property without a default value`() {
         // given: the builder mirrors each property at its declared visibility, so a private one is
-        // assignable by nothing — and the constructor is private too, leaving no other way in
+        // assignable by nothing — and the constructor is lowered too, leaving no other way in
         // when
         val result = compile("@DataApi class Token(private val secret: String, val issuer: String)")
 
         // then
         result should {
             have(
-                error == "'@DataApi' requires a 'private' primary constructor property to have a " +
-                    "default value, but 'secret' has none — the builder property mirroring it is " +
-                    "private too, so nothing outside the builder could ever assign it"
+                error == "'@DataApi' requires a non-public primary constructor property to have " +
+                    "a default value, but 'secret' has none — the builder property mirroring it " +
+                    "is not assignable from the DSL, so nothing could ever set it"
             )
         }
     }
@@ -281,15 +245,15 @@ class DataApiDiagnosticsTest {
             class Outer {
                 @DataApi class Inner(val a: String)
             }
-            """
+            """.trimIndent()
         )
 
         // then
         result should {
             have(
-                error == "'@DataApi' generates the factory function of a nested class into the " +
-                    "enclosing class's companion object, but 'Outer' declares none — add a " +
-                    "'companion object' to 'Outer'"
+                error == "'@DataApi' generates the factory function of a nested class as an " +
+                    "extension of the enclosing class's companion object, but 'Outer' declares " +
+                    "none — add a 'companion object' to 'Outer'"
             )
         }
     }
@@ -302,7 +266,7 @@ class DataApiDiagnosticsTest {
             """
             @DataApi abstract class Shape(val id: String)
             @DataApi data class Money(val cents: Long)
-            """
+            """.trimIndent()
         )
 
         // then

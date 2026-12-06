@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,14 +16,20 @@
 
 package com.xemantic.kotlin.data.api.compiler.ir
 
+import com.xemantic.kotlin.data.api.compiler.DATA_API_ANNOTATION_FQ_NAME
+import com.xemantic.kotlin.data.api.compiler.DATA_API_BUILDER_ANNOTATION_FQ_NAME
+import com.xemantic.kotlin.data.api.compiler.GENERATED_BY_COMPILER_PLUGIN_FQ_NAME
 import com.xemantic.kotlin.data.api.compiler.DataApiPluginKey
 import com.xemantic.kotlin.data.api.compiler.assignedFlagName
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.builders.IrBlockBodyBuilder
+import org.jetbrains.kotlin.ir.builders.declarations.addBackingField
+import org.jetbrains.kotlin.ir.builders.declarations.addProperty
 import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irCallConstructor
@@ -33,6 +39,7 @@ import org.jetbrains.kotlin.ir.builders.irEqualsNull
 import org.jetbrains.kotlin.ir.builders.irExprBody
 import org.jetbrains.kotlin.ir.builders.irFalse
 import org.jetbrains.kotlin.ir.builders.irGet
+import org.jetbrains.kotlin.ir.builders.irGetField
 import org.jetbrains.kotlin.ir.builders.irIfThen
 import org.jetbrains.kotlin.ir.builders.irImplicitCast
 import org.jetbrains.kotlin.ir.builders.irIfThenElse
@@ -51,23 +58,30 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.IrBlockBody
+import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
+import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
+import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.classifierOrNull
 import org.jetbrains.kotlin.ir.types.defaultType
+import org.jetbrains.kotlin.ir.types.typeOrNull
 import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.ir.util.IrBasedDataClassMembersGenerator
 import org.jetbrains.kotlin.ir.util.IrTypeParameterRemapper
 import org.jetbrains.kotlin.ir.util.TypeRemapper
 import org.jetbrains.kotlin.ir.util.deepCopyWithSymbols
 import org.jetbrains.kotlin.ir.util.functions
+import org.jetbrains.kotlin.ir.util.hasAnnotation
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.types.makeNotNull
 import org.jetbrains.kotlin.ir.util.kotlinFqName
@@ -82,10 +96,12 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
 /**
- * Fills in the bodies of the `build`, `copy`, `equals`/`hashCode`/`toString` and factory functions
- * that `DataApiBuilderGenerator` declared at the FIR stage. The builder's mutable properties and the
- * two constructors get their bodies from Fir2Ir automatically; only these functions carry
- * hand-rolled logic.
+ * Writes the bodies that the two generators upstream could only declare.
+ *
+ * The symbol processor declares the builder DSL as source, leaving `build()` and `copy` as stubs:
+ * a primary constructor's default value expressions are invisible to it. `DataApiMembersGenerator`
+ * declares `equals`/`hashCode`/`toString` in FIR, bodiless. This pass completes all of them, and
+ * adds to each builder the assignment tracking its source does not show.
  */
 class DataApiIrGenerationExtension : IrGenerationExtension {
 
@@ -98,7 +114,6 @@ class DataApiIrGenerationExtension : IrGenerationExtension {
 
 }
 
-private val BUILDER_NAME = Name.identifier("Builder")
 private val BUILD_NAME = Name.identifier("build")
 private val COPY_NAME = Name.identifier("copy")
 private val INVOKE_NAME = Name.identifier("invoke")
@@ -106,6 +121,7 @@ private val EQUALS_NAME = Name.identifier("equals")
 private val HASHCODE_NAME = Name.identifier("hashCode")
 private val TO_STRING_NAME = Name.identifier("toString")
 private val ADD_NAME = Name.identifier("add")
+private val DATA_MEMBER_NAMES = setOf(EQUALS_NAME, HASHCODE_NAME, TO_STRING_NAME)
 private val IS_EMPTY_NAME = Name.identifier("isEmpty")
 
 @OptIn(UnsafeDuringIrConstructionAPI::class, ObsoleteDescriptorBasedAPI::class)
@@ -160,43 +176,123 @@ private class DataApiIrVisitor(
         element.acceptChildren(this, null)
     }
 
+    /**
+     * A builder the symbol processor wrote as source, recognised by the `@DataApiBuilder` marker.
+     *
+     * The processor declares everything a call site can *name* — the documented properties and
+     * `build()` — and nothing else. What is added here is invisible to name resolution, which is
+     * the rule that keeps the IDE honest without a compiler plugin of its own: private assignment
+     * flags, setters that raise them, and the body of `build()`, declared in source as a stub.
+     * The target class is read off `build()`'s return type, the builder being its sibling rather
+     * than nested in it.
+     */
+    override fun visitClass(declaration: IrClass) {
+        declaration.acceptChildren(this, null)
+        if (!declaration.hasAnnotation(DATA_API_BUILDER_ANNOTATION_FQ_NAME)) return
+        val build = declaration.functions.firstOrNull { function ->
+            function.name == BUILD_NAME &&
+                function.parameters.none { it.kind == IrParameterKind.Regular }
+        } ?: return
+        if (!build.isStub()) return
+        val targetClass = build.returnType.classOrNull?.owner ?: return
+        val constructor = targetClass.primaryConstructor ?: return
+        val parameters = constructor.parameters.filter { it.kind == IrParameterKind.Regular }
+        // a class carrying the marker by hand, without the shape the processor gives it
+        if (parameters.any { parameter ->
+                declaration.properties.none { it.name == parameter.name && it.setter != null }
+            }
+        ) return
+        declareAssignmentFlags(declaration, parameters)
+        generateAssignmentTracking(declaration, targetClass)
+        generateBuildBody(build, targetClass)
+    }
+
+    /**
+     * Declares, in IR only, the private `<property>$isAssigned` flag of every property whose value
+     * alone cannot say whether it was assigned — one with a default value, and one typed as a bare
+     * type parameter. They are declared here rather than in FIR, where a declaration is a name: a
+     * builder's source shows everything a call site can resolve, so they exist only from the
+     * backend on.
+     */
+    private fun declareAssignmentFlags(builderClass: IrClass, parameters: List<IrValueParameter>) {
+        parameters
+            .filter { it.defaultValue != null || isBareTypeParameter(it) }
+            .forEach { parameter ->
+                builderClass.addProperty {
+                    name = assignedFlagName(parameter.name)
+                    visibility = DescriptorVisibilities.PRIVATE
+                    isVar = true
+                    origin = IrDeclarationOrigin.GeneratedByPlugin(DataApiPluginKey)
+                }.apply {
+                    addBackingField {
+                        type = context.irBuiltIns.booleanType
+                        visibility = DescriptorVisibilities.PRIVATE
+                    }
+                }
+            }
+    }
+
+    /**
+     * Whether this function was declared in source for call sites to resolve and left for this pass
+     * to write: its whole body is a call to `generatedByCompilerPlugin()`.
+     */
+    private fun IrSimpleFunction.isStub(): Boolean {
+        val expression = when (val body = body) {
+            is IrExpressionBody -> body.expression
+            is IrBlockBody -> (body.statements.singleOrNull() as? IrReturn)?.value
+            else -> null
+        }
+        return (expression as? IrCall)?.symbol?.owner?.kotlinFqName == GENERATED_BY_COMPILER_PLUGIN_FQ_NAME
+    }
+
+    /**
+     * The `copy` extension the symbol processor declared beside a builder it wrote as source, or
+     * `null` when [function] is not one: a stub, extending a `@DataApi` class, taking a block whose
+     * receiver is a `@DataApiBuilder` class.
+     */
+    private fun sourceCopy(function: IrSimpleFunction): SourceCopy? {
+        if (function.name != COPY_NAME || function.parent is IrClass || !function.isStub()) return null
+        val receiver = function.parameters
+            .singleOrNull { it.kind == IrParameterKind.ExtensionReceiver } ?: return null
+        val block = function.parameters
+            .singleOrNull { it.kind == IrParameterKind.Regular } ?: return null
+        val targetClass = receiver.type.classOrNull?.owner
+            ?.takeIf { it.isDataApiAnnotated() } ?: return null
+        val builderClass = (block.type as? IrSimpleType)?.arguments?.firstOrNull()
+            ?.typeOrNull?.classOrNull?.owner
+            ?.takeIf { it.hasAnnotation(DATA_API_BUILDER_ANNOTATION_FQ_NAME) } ?: return null
+        val members = BuilderMembers(
+            builderClass = builderClass,
+            constructor = builderClass.primaryConstructor ?: return null,
+            buildFunction = builderClass.functions.firstOrNull { it.name == BUILD_NAME } ?: return null
+        )
+        return SourceCopy(targetClass, members, receiver)
+    }
+
+    private class SourceCopy(
+        val targetClass: IrClass,
+        val members: BuilderMembers,
+        val receiver: IrValueParameter
+    )
+
     override fun visitSimpleFunction(declaration: IrSimpleFunction) {
+        sourceCopy(declaration)?.let { copy ->
+            generateCopyBody(declaration, copy)
+            return
+        }
         val origin = declaration.origin
         if (origin !is IrDeclarationOrigin.GeneratedByPlugin || origin.pluginKey != DataApiPluginKey) {
             return
         }
-        // Which body a generated function needs is decided by where it was generated *into*, not by
-        // its name alone: a class may legally be called `copy` or `build`, and its factory function
-        // — named after it — would otherwise be taken for the member of that name and handed to a
-        // body generator that expects an enclosing class it does not have.
-        val owner = declaration.parent as? IrClass
-        when {
-            owner == null -> generateFactoryBody(declaration)
-            owner.isGeneratedBuilder() -> if (declaration.name == BUILD_NAME) {
-                generateAssignmentTracking(owner)
-                generateBuildBody(declaration)
-            }
-            owner.hasGeneratedBuilder() -> when (declaration.name) {
-                COPY_NAME -> generateCopyBody(declaration)
-                EQUALS_NAME, HASHCODE_NAME, TO_STRING_NAME -> generateDataClassMember(declaration)
-            }
-            // the remaining place a function is generated into is the type hosting the factories of
-            // the `@DataApi` classes nested in it — an object, or a companion object
-            else -> generateFactoryBody(declaration)
+        // all that FIR generates: the data members of a `@DataApi` class
+        val owner = declaration.parent as? IrClass ?: return
+        if (declaration.name in DATA_MEMBER_NAMES && owner.isDataApiAnnotated()) {
+            generateDataClassMember(declaration)
         }
     }
 
-    /** Whether this class is a `Builder` this plugin generated, rather than one a user declared. */
-    private fun IrClass.isGeneratedBuilder(): Boolean {
-        val origin = origin
-        return name == BUILDER_NAME &&
-            origin is IrDeclarationOrigin.GeneratedByPlugin &&
-            origin.pluginKey == DataApiPluginKey
-    }
-
-    /** Whether this class is a `@DataApi` class, i.e. one the plugin gave a `Builder`. */
-    private fun IrClass.hasGeneratedBuilder(): Boolean =
-        declarations.any { it is IrClass && it.isGeneratedBuilder() }
+    private fun IrClass.isDataApiAnnotated(): Boolean =
+        hasAnnotation(DATA_API_ANNOTATION_FQ_NAME)
 
     /**
      * Fills `equals`/`hashCode`/`toString` by delegating to the compiler's own
@@ -262,8 +358,8 @@ private class DataApiIrVisitor(
      * Makes every property of [builderClass] that carries an `$isAssigned` flag record its own
      * assignment, so that `build()` can tell "left unset" from "explicitly assigned `null`" — a
      * distinction the property value alone cannot carry, since the builder types every property as
-     * nullable. The private `<property>$isAssigned` flag declared alongside it in FIR is initialized
-     * to `false` and flipped by the property's setter, whose Fir2Ir-generated body is replaced with:
+     * nullable. The private `<property>$isAssigned` flag declared by [declareAssignmentFlags] is
+     * initialized to `false` and flipped by the property's setter, whose body is replaced with:
      *
      * ```
      * set(value) {
@@ -272,15 +368,10 @@ private class DataApiIrVisitor(
      * }
      * ```
      *
-     * Which properties get a flag is decided in FIR (see `DataApiBuilderGenerator.tracksAssignment`)
-     * and read back here from the flags that are actually there, rather than derived a second time —
-     * the two answers have to be the same one.
-     *
      * `copy` drives the very same setters, so a copied instance carries its nulls over faithfully
      * instead of having them re-defaulted.
      */
-    private fun generateAssignmentTracking(builderClass: IrClass) {
-        val targetClass = builderClass.parentAsClass
+    private fun generateAssignmentTracking(builderClass: IrClass, targetClass: IrClass) {
         val constructor = targetClass.primaryConstructor ?: return
         constructor.parameters
             .filter { it.kind == IrParameterKind.Regular }
@@ -350,9 +441,8 @@ private class DataApiIrVisitor(
      * defaulted property is therefore *required* only in the narrow sense of being explicitly
      * assigned `null` while its constructor parameter is non-nullable.
      */
-    private fun generateBuildBody(function: IrSimpleFunction) {
+    private fun generateBuildBody(function: IrSimpleFunction, targetClass: IrClass) {
         val builderClass = function.parentAsClass
-        val targetClass = builderClass.parentAsClass
         val constructor = targetClass.primaryConstructor ?: return
         val receiver = function.dispatchReceiverParameter ?: return
         val regularParameters = constructor.parameters.filter { it.kind == IrParameterKind.Regular }
@@ -370,13 +460,12 @@ private class DataApiIrVisitor(
                 }
             }
 
-            fun assignedFlag(parameter: IrValueParameter): IrExpression {
-                val getter = builderClass.properties
-                    .first { it.name == assignedFlagName(parameter.name) }.getter!!
-                return irCall(getter).apply {
-                    arguments[getter.dispatchReceiverParameter!!] = irGet(receiver)
-                }
-            }
+            // read off the backing field rather than through a getter: a flag declared in IR
+            // only, for a builder written as source, has none
+            fun assignedFlag(parameter: IrValueParameter): IrExpression = irGetField(
+                irGet(receiver),
+                builderClass.assignmentFlagOf(parameter)!!.backingField!!
+            )
 
             /**
              * What makes [parameter] missing, or `null` when nothing can — it is either optional or
@@ -518,32 +607,19 @@ private class DataApiIrVisitor(
         }
     }
 
-    /**
-     * The `Builder` nested class of a `@DataApi` class, together with the two members the factory
-     * and `copy` bodies drive it through.
-     */
+    /** The builder of a `@DataApi` class, together with the two members `copy` drives it through. */
     private class BuilderMembers(
         val builderClass: IrClass,
         val constructor: IrConstructor,
         val buildFunction: IrSimpleFunction
     )
 
-    /** Resolves the nested `Builder` of [this] `@DataApi` class, or `null` if it is absent. */
-    private fun IrClass.builderMembers(): BuilderMembers? {
-        val builderClass = declarations
-            .filterIsInstance<IrClass>()
-            .firstOrNull { it.name == BUILDER_NAME } ?: return null
-        val constructor = builderClass.primaryConstructor ?: return null
-        val buildFunction = builderClass.functions.first { it.name == BUILD_NAME }
-        return BuilderMembers(builderClass, constructor, buildFunction)
-    }
-
     /**
-     * Emits `block(instance); return instance.build()` — the shared tail of the factory and `copy`.
+     * Emits `block(instance); return instance.build()` — the tail of `copy`.
      *
      * `build()` is typed by [resultType] rather than by its own return type, which is written in
-     * terms of the builder's type parameters: at this call site the receiver is a `Builder<T>` for
-     * the *caller's* `T`, so that is what the call produces.
+     * terms of the builder's type parameters: at this call site the receiver is a builder for the
+     * *caller's* `T`, so that is what the call produces.
      */
     private fun IrBlockBodyBuilder.applyBlockAndBuild(
         instance: IrVariable,
@@ -565,41 +641,13 @@ private class DataApiIrVisitor(
     }
 
     /**
-     * The factory function `Person(block)`: `val b = Builder(); block(b); return b.build()`.
-     *
-     * The target class is read off the return type rather than the function's parent, since the
-     * factory lives outside it either way — at the top level for a top-level class, or in the
-     * enclosing type's companion for a nested one.
-     *
-     * Neither host is generic even when the class is, so for a generic class the factory declares
-     * type parameters of its own, and it is those — not the class's — that the `Builder` is
-     * instantiated with.
-     */
-    private fun generateFactoryBody(function: IrSimpleFunction) {
-        val targetClass = function.returnType.classOrNull?.owner ?: return
-        val members = targetClass.builderMembers() ?: return
-        val block = function.parameters.first { it.kind == IrParameterKind.Regular }
-        val typeArguments = function.typeParameters.map { it.defaultType }
-        val builderType = members.builderClass.symbol.typeWith(typeArguments)
-        val builder = DeclarationIrBuilder(context, function.symbol)
-        function.body = builder.irBlockBody {
-            val instance = irTemporary(
-                irCallConstructor(members.constructor.symbol, typeArguments)
-                    .apply { type = builderType },
-                irType = builderType
-            )
-            applyBlockAndBuild(instance, block, members.buildFunction, function.returnType)
-        }
-    }
-
-    /**
-     * `copy(block)`: pre-populates a fresh `Builder` from the receiver's current property values,
+     * `copy(block)`: pre-populates a fresh builder from the receiver's current property values,
      * applies the caller's `block` (which may override any of them), then delegates to `build()` —
      * the `@DataApi` analogue of a `data` class `copy`, but driven by the builder DSL, e.g.
      *
      * ```
-     * fun copy(block: Builder.() -> Unit): Person {
-     *     val b = Builder()
+     * fun Person.copy(block: PersonBuilder.() -> Unit): Person {
+     *     val b = PersonBuilder()
      *     b.name = this.name
      *     b.age = this.age
      *     block(b)
@@ -609,17 +657,26 @@ private class DataApiIrVisitor(
      *
      * Because the result flows through `build()`, the same required-property validation applies: a
      * block that clears a required property (`name = null`) fails exactly as a fresh build would.
+     *
+     * A non-public property is not carried over, and takes its declared default instead: this
+     * function lives in the builder's file, not the class's, and nothing there can read such a
+     * property — not even as IR, the JVM's synthetic-accessor lowering being a per-file phase.
      */
-    private fun generateCopyBody(function: IrSimpleFunction) {
-        val targetClass = function.parentAsClass
-        val members = targetClass.builderMembers() ?: return
+    private fun generateCopyBody(function: IrSimpleFunction, copy: SourceCopy) {
+        val targetClass = copy.targetClass
+        val members = copy.members
+        val receiver = copy.receiver
+        // an extension declares type parameters of its own, mirroring the class's
+        val typeArguments = function.typeParameters.map { it.defaultType }
         val constructor = targetClass.primaryConstructor ?: return
-        val regularParameters = constructor.parameters.filter { it.kind == IrParameterKind.Regular }
-        val receiver = function.dispatchReceiverParameter ?: return
+        val regularParameters = constructor.parameters
+            .filter { it.kind == IrParameterKind.Regular }
+            .filter { parameter ->
+                val visibility = targetClass.properties.first { it.name == parameter.name }.visibility
+                visibility == DescriptorVisibilities.PUBLIC ||
+                    visibility == DescriptorVisibilities.INTERNAL
+            }
         val block = function.parameters.first { it.kind == IrParameterKind.Regular }
-        // `copy` is a member of the class, so the builder it drives is instantiated with the
-        // class's own type parameters
-        val typeArguments = targetClass.typeParameters.map { it.defaultType }
         val builderType = members.builderClass.symbol.typeWith(typeArguments)
         val builder = DeclarationIrBuilder(context, function.symbol)
         function.body = builder.irBlockBody {

@@ -25,7 +25,7 @@ import kotlin.test.Test
 /**
  * `@DataApi` is not applicable to a sealed class — `build()` has nothing to instantiate — but it is
  * applicable to each concrete leaf of a sealed hierarchy, which is where a polymorphic payload
- * carries its properties. Lowering the leaf's constructor to `private` does not get in the way of
+ * carries its properties. Lowering the leaf's constructor does not get in the way of
  * the leaf calling its sealed base's constructor.
  */
 class DataApiSealedTest {

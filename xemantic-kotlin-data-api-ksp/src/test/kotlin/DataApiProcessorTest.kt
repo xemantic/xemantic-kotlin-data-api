@@ -1,0 +1,878 @@
+/*
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.xemantic.kotlin.data.api.ksp
+
+import com.xemantic.kotlin.test.assert
+import com.xemantic.kotlin.test.sameAs
+import kotlin.test.Test
+
+class DataApiProcessorTest {
+
+    @Test
+    fun `should generate a builder and a factory carrying the documentation of each property`() {
+        // when
+        val processing = process(
+            """
+            /**
+             * A person.
+             *
+             * @property name the person's full name.
+             */
+            @DataApi
+            class Person(
+                val name: String,
+                /** The person's age in years, or `null` when unknown. */
+                val age: Int?
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * A person.
+             *
+             * The properties of a [Person] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class PersonBuilder internal constructor() {
+            
+                /**
+                 * the person's full name.
+                 */
+                var name: String? = null
+            
+                /**
+                 * The person's age in years, or `null` when unknown.
+                 */
+                var age: Int? = null
+            
+                /**
+                 * Creates a [Person] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Person = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * A person.
+             *
+             * Builds a [Person] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Person(block: PersonBuilder.() -> Unit): Person =
+                PersonBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Person], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Person.copy(block: PersonBuilder.() -> Unit): Person =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should mirror the visibility of an internal class onto everything it generates`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            internal class Secret(val token: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Secret] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            internal class SecretBuilder internal constructor() {
+            
+                var token: String? = null
+            
+                /**
+                 * Creates a [Secret] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Secret = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Secret] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            internal fun Secret(block: SecretBuilder.() -> Unit): Secret =
+                SecretBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Secret], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            internal fun Secret.copy(block: SecretBuilder.() -> Unit): Secret =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should mirror an internal property at its declared visibility on the builder`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Credentials(val user: String, internal val token: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Credentials] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class CredentialsBuilder internal constructor() {
+            
+                var user: String? = null
+            
+                internal var token: String? = null
+            
+                /**
+                 * Creates a [Credentials] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Credentials = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Credentials] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Credentials(block: CredentialsBuilder.() -> Unit): Credentials =
+                CredentialsBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Credentials], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Credentials.copy(block: CredentialsBuilder.() -> Unit): Credentials =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should declare nothing but the properties and a build stub on the builder`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Server(val host: String, val port: Int = 8080)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        // assignment tracking, validation and the constructor call are the compiler plugin's:
+        // none of them is a name a call site resolves, so none of them is source
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Server] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class ServerBuilder internal constructor() {
+            
+                var host: String? = null
+            
+                var port: Int? = null
+            
+                /**
+                 * Creates a [Server] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Server = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Server] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Server(block: ServerBuilder.() -> Unit): Server =
+                ServerBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Server], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Server.copy(block: ServerBuilder.() -> Unit): Server =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should hide a private property on the builder`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Credentials(val user: String, private val salt: String = "pepper")
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        // what the author hid stays assignable by nothing at all, the DSL included
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Credentials] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class CredentialsBuilder internal constructor() {
+            
+                var user: String? = null
+            
+                private var salt: String? = null
+            
+                /**
+                 * Creates a [Credentials] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Credentials = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Credentials] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Credentials(block: CredentialsBuilder.() -> Unit): Credentials =
+                CredentialsBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Credentials], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Credentials.copy(block: CredentialsBuilder.() -> Unit): Credentials =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should mirror the type parameters of a generic class including their bounds`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Response<T : Comparable<T>, V>(val body: V, val key: T, val status: Int?)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        // the compiler plugin has to reject a *bounded* type parameter, its bound providers
+        // running before any bound has a resolved type; a symbol processor just reads it
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Response] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class ResponseBuilder<T : Comparable<T>, V> internal constructor() {
+            
+                var body: V? = null
+            
+                var key: T? = null
+            
+                var status: Int? = null
+            
+                /**
+                 * Creates a [Response] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Response<T, V> = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Response] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun <T : Comparable<T>, V> Response(block: ResponseBuilder<T, V>.() -> Unit): Response<T, V> =
+                ResponseBuilder<T, V>().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Response], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun <T : Comparable<T>, V> Response<T, V>.copy(block: ResponseBuilder<T, V>.() -> Unit): Response<T, V> =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should import the types of another package and leave default imports implicit`() {
+        // when
+        val processing = process(
+            """
+            import kotlin.time.Duration
+            import java.util.concurrent.atomic.AtomicReference
+            
+            @DataApi
+            class Job(
+                val timeout: Duration,
+                val tags: Map<String, List<Int>>,
+                val state: AtomicReference<out CharSequence>?,
+                val any: List<*>
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            import java.util.concurrent.atomic.AtomicReference
+            import kotlin.time.Duration
+            
+            /**
+             * The properties of a [Job] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class JobBuilder internal constructor() {
+            
+                var timeout: Duration? = null
+            
+                var tags: Map<String, List<Int>>? = null
+            
+                var state: AtomicReference<out CharSequence>? = null
+            
+                var any: List<*>? = null
+            
+                /**
+                 * Creates a [Job] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Job = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Job] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Job(block: JobBuilder.() -> Unit): Job =
+                JobBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Job], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Job.copy(block: JobBuilder.() -> Unit): Job =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should spell a type fully qualified when its simple name is already taken`() {
+        // when
+        val processing = process(
+            """
+            class String
+            
+            @DataApi
+            class Clash(
+                val mine: String,
+                val theirs: kotlin.String,
+                val date: java.util.Date,
+                val sqlDate: java.sql.Date
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        // a name belongs to the first declaration to claim it
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            import java.util.Date
+            
+            /**
+             * The properties of a [Clash] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class ClashBuilder internal constructor() {
+            
+                var mine: String? = null
+            
+                var theirs: kotlin.String? = null
+            
+                var date: Date? = null
+            
+                var sqlDate: java.sql.Date? = null
+            
+                /**
+                 * Creates a [Clash] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Clash = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Clash] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Clash(block: ClashBuilder.() -> Unit): Clash =
+                ClashBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Clash], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Clash.copy(block: ClashBuilder.() -> Unit): Clash =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should spell function types and type aliases the way their author did`() {
+        // when
+        val processing = process(
+            """
+            typealias Handler<T> = (T) -> Unit
+
+            @DataApi
+            class Callbacks(
+                val onEvent: (String, Int) -> Boolean,
+                val onClose: (suspend StringBuilder.() -> Unit)?,
+                val handler: Handler<String>
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Callbacks] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class CallbacksBuilder internal constructor() {
+            
+                var onEvent: ((String, Int) -> Boolean)? = null
+            
+                var onClose: (suspend StringBuilder.() -> Unit)? = null
+            
+                var handler: Handler<String>? = null
+            
+                /**
+                 * Creates a [Callbacks] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Callbacks = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Callbacks] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Callbacks(block: CallbacksBuilder.() -> Unit): Callbacks =
+                CallbacksBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Callbacks], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Callbacks.copy(block: CallbacksBuilder.() -> Unit): Callbacks =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should escape only the names that cannot do without it`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Range(val data: ByteArray, val value: Int, val `in`: Int)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        // soft keywords are ordinary identifiers wherever a name is expected, a hard keyword is not
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Range] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class RangeBuilder internal constructor() {
+            
+                var data: ByteArray? = null
+            
+                var value: Int? = null
+            
+                var `in`: Int? = null
+            
+                /**
+                 * Creates a [Range] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Range = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Range] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Range(block: RangeBuilder.() -> Unit): Range =
+                RangeBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Range], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Range.copy(block: RangeBuilder.() -> Unit): Range =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should move the bounds of a type parameter declaring several into a where clause`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Sorted<T>(val items: List<T>) where T : Comparable<T>, T : CharSequence
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Sorted] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class SortedBuilder<T> internal constructor() where T : Comparable<T>, T : CharSequence {
+            
+                var items: List<T>? = null
+            
+                /**
+                 * Creates a [Sorted] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Sorted<T> = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Sorted] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun <T> Sorted(block: SortedBuilder<T>.() -> Unit): Sorted<T> where T : Comparable<T>, T : CharSequence =
+                SortedBuilder<T>().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Sorted], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun <T> Sorted<T>.copy(block: SortedBuilder<T>.() -> Unit): Sorted<T> where T : Comparable<T>, T : CharSequence =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should spell out public for a module in explicit API mode`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Credentials(val user: String, internal val token: String)
+            """.trimIndent(),
+            explicitApi = true
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [Credentials] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            public class CredentialsBuilder internal constructor() {
+            
+                public var user: String? = null
+            
+                internal var token: String? = null
+            
+                /**
+                 * Creates a [Credentials] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Credentials = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [Credentials] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            public fun Credentials(block: CredentialsBuilder.() -> Unit): Credentials =
+                CredentialsBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Credentials], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            public fun Credentials.copy(block: CredentialsBuilder.() -> Unit): Credentials =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should document a builder property from a param tag unless it has a KDoc of its own`() {
+        // when
+        val processing = process(
+            """
+            /**
+             * An account.
+             *
+             * @param id opaque identifier assigned by the server.
+             * @param email overridden by the KDoc on the parameter.
+             */
+            @DataApi
+            class Account(
+                val id: String,
+                /** Primary contact address. */
+                val email: String,
+                val note: String?
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        // the inline KDoc is the more specific of the two,
+        // and a property nobody documented gets no comment at all
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * An account.
+             *
+             * The properties of a [Account] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @DataApiBuilder
+            @DataApiDsl
+            class AccountBuilder internal constructor() {
+            
+                /**
+                 * opaque identifier assigned by the server.
+                 */
+                var id: String? = null
+            
+                /**
+                 * Primary contact address.
+                 */
+                var email: String? = null
+            
+                var note: String? = null
+            
+                /**
+                 * Creates a [Account] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): Account = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * An account.
+             *
+             * Builds a [Account] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            fun Account(block: AccountBuilder.() -> Unit): Account =
+                AccountBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [Account], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun Account.copy(block: AccountBuilder.() -> Unit): Account =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+}

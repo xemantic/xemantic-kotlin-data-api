@@ -19,9 +19,8 @@ package com.xemantic.kotlin.data.api.test
 import com.xemantic.kotlin.data.api.DataApi
 
 /**
- * A sample generic `@DataApi` class — the shape of an API envelope. The generated `Builder` carries
- * its own copies of `T` and `E`, since a nested class cannot refer to the type parameters of the
- * class it is nested in.
+ * A sample generic `@DataApi` class — the shape of an API envelope. The generated builder carries
+ * its own copies of `T` and `E`, being a class of its own.
  */
 @DataApi
 class Response<T, E>(
@@ -42,9 +41,8 @@ class Page<T>(
 
 /**
  * A generic `@DataApi` class whose type parameter spells out the `Any?` upper bound every unbounded
- * one has anyway. It is the same parameter as [Page]'s, so it must be accepted: the bound the plugin
- * cannot mirror onto the `Builder`'s own type parameters — and therefore rejects — is a *narrower*
- * one.
+ * one has anyway. It is the same parameter as [Page]'s, and the bound is mirrored onto the builder's
+ * own type parameter like any other.
  */
 @DataApi
 class Box<T : Any?>(

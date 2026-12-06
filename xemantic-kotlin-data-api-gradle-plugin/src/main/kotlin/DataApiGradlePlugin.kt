@@ -16,29 +16,39 @@
 
 package com.xemantic.kotlin.data.api.gradle
 
+import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.provider.Provider
-import org.jetbrains.kotlin.gradle.plugin.InternalSubpluginOption
-import org.jetbrains.kotlin.gradle.plugin.KotlinBasePlugin
+import org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode
+import org.jetbrains.kotlin.gradle.dsl.KotlinBaseExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilerPluginSupportPlugin
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
+import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSetContainer
+import org.jetbrains.kotlin.gradle.plugin.KotlinTargetsContainer
 import org.jetbrains.kotlin.gradle.plugin.SubpluginArtifact
 import org.jetbrains.kotlin.gradle.plugin.SubpluginOption
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 private const val GROUP = "com.xemantic.kotlin"
 private const val COMPILER_PLUGIN_ARTIFACT = "xemantic-kotlin-data-api-compiler-plugin"
+private const val SYMBOL_PROCESSOR_ARTIFACT = "xemantic-kotlin-data-api-ksp"
 private const val ANNOTATIONS_ARTIFACT = "xemantic-kotlin-data-api-annotations"
 
 private const val DATA_API_PLUGIN_ID = "com.xemantic.kotlin.data.api"
 
-private const val DATA_API_EXTENSION_NAME = "dataApi"
+private const val KSP_PLUGIN_ID = "com.google.devtools.ksp"
 
-// must match the option name declared by the compiler plugin's DataApiCommandLineProcessor
-private const val FIR_IDE_MODE_OPTION_NAME = "firIdeMode"
+private const val KSP_EXTENSION_NAME = "ksp"
 
-// must match the compiler plugin's own DataApiFirIdeMode.DEFAULT, which is what it falls back to
-// when the option is absent — this value is never sent
-private val DEFAULT_FIR_IDE_MODE = DataApiFirIdeMode.ALL
+// must match the option the symbol processor reads, its own EXPLICIT_API_OPTION
+private const val EXPLICIT_API_OPTION = "com.xemantic.kotlin.data.api.explicitApi"
+
+// the single generation pass over the metadata (common) compilation, which is what puts the
+// generated builders into commonMain rather than into one copy per target
+private const val KSP_COMMON_MAIN_TASK = "kspCommonMainKotlinMetadata"
+
+private const val KSP_COMMON_MAIN_SOURCES = "build/generated/ksp/metadata/commonMain/kotlin"
 
 private const val KOTLIN_JVM_PLUGIN_ID = "org.jetbrains.kotlin.jvm"
 private const val KOTLIN_ANDROID_PLUGIN_ID = "org.jetbrains.kotlin.android"
@@ -51,31 +61,52 @@ private val SUPPORTED_KOTLIN_PLUGIN_IDS = listOf(
 )
 
 /**
- * Applies the `@DataApi` toolchain to a consumer project:
- * - registers the K2 compiler plugin (constructor privatization, nested `Builder` and companion
- *   `invoke` generation, data-class members),
- * - adds the `@DataApi` annotations dependency.
+ * Wires the `@DataApi` toolchain into a project: the annotations, the symbol processor writing
+ * the builder DSL as source, and the compiler plugin completing it.
  */
 // instantiated reflectively by Gradle from the plugin descriptor, not referenced in code
 @Suppress("unused")
-class DataApiGradlePlugin : KotlinCompilerPluginSupportPlugin {
+class DataApiGradlePlugin : Plugin<Project> {
 
-    // the Kotlin the consumer compiles with, which is not necessarily the one this plugin was
-    // built against; read from the Kotlin plugin itself rather than from a version catalog or a
-    // property, because that is the version the compiler plugin will actually be loaded into
-    private var consumerKotlinVersion: String? = null
+    // Nothing in this class may name a type of the Kotlin Gradle plugin: it is compiled against
+    // one the consumer is expected to supply, and in a project applying no Kotlin plugin a mere
+    // supertype from it turns the explanation below into a bare NoClassDefFoundError. Everything
+    // that needs those types lives in DataApiCompilerPluginSupport, loaded only once a Kotlin
+    // plugin is there.
+    override fun apply(target: Project) {
+        var kotlinApplied = false
+        SUPPORTED_KOTLIN_PLUGIN_IDS.forEach { id ->
+            target.pluginManager.withPlugin(id) {
+                kotlinApplied = true
+                target.plugins.apply(DataApiCompilerPluginSupport::class.java)
+            }
+        }
+        target.afterEvaluate {
+            check(kotlinApplied) {
+                "The '$DATA_API_PLUGIN_ID' plugin requires one of the following plugins to be " +
+                    "applied to project '${target.path}': " +
+                    SUPPORTED_KOTLIN_PLUGIN_IDS.joinToString { "'$it'" }
+            }
+            // the builder DSL is source a symbol processor writes, and this plugin cannot apply
+            // KSP on the consumer's behalf: which KSP goes with their Kotlin is theirs to pick
+            check(target.pluginManager.hasPlugin(KSP_PLUGIN_ID)) {
+                "The '$DATA_API_PLUGIN_ID' plugin requires the '$KSP_PLUGIN_ID' plugin to be " +
+                    "applied to project '${target.path}': the builder DSL of a '@DataApi' class " +
+                    "is generated by a symbol processor"
+            }
+        }
+    }
+
+}
+
+/**
+ * The half of the plugin talking to the Kotlin Gradle plugin, applied by [DataApiGradlePlugin] as
+ * soon as the project applies one.
+ */
+class DataApiCompilerPluginSupport : KotlinCompilerPluginSupportPlugin {
 
     override fun apply(target: Project) {
-        target.plugins.withType(KotlinBasePlugin::class.java) { kotlinPlugin ->
-            consumerKotlinVersion = kotlinPlugin.pluginVersion
-        }
-        target.extensions
-            .create(DATA_API_EXTENSION_NAME, DataApiExtension::class.java)
-            .firIdeMode
-            .convention(DEFAULT_FIR_IDE_MODE)
-        var annotationsWired = false
         fun wireAnnotations(configuration: String) {
-            annotationsWired = true
             target.dependencies.add(configuration, artifact(ANNOTATIONS_ARTIFACT))
         }
         target.pluginManager.withPlugin(KOTLIN_JVM_PLUGIN_ID) { wireAnnotations("implementation") }
@@ -83,58 +114,131 @@ class DataApiGradlePlugin : KotlinCompilerPluginSupportPlugin {
         target.pluginManager.withPlugin(KOTLIN_MPP_PLUGIN_ID) {
             wireAnnotations("commonMainImplementation")
         }
-        // the compiler plugin is wired into every compilation, but `@DataApi` itself only reaches
-        // the classpath of the Kotlin plugins handled above — fail loudly rather than leave the
-        // consumer with an unresolved reference to the annotation
-        target.afterEvaluate {
-            check(annotationsWired) {
-                "The '$DATA_API_PLUGIN_ID' plugin requires one of the following plugins to be " +
-                    "applied to project '${target.path}': " +
-                    SUPPORTED_KOTLIN_PLUGIN_IDS.joinToString { "'$it'" }
-            }
-        }
+        // whichever of the two is applied first: a Kotlin plugin is there by now, and this runs
+        // as soon as KSP is too — in time for KSP, which decides what to run from the dependencies
+        // its configurations hold once the project is evaluated
+        target.pluginManager.withPlugin(KSP_PLUGIN_ID) { target.wireSymbolProcessor() }
     }
 
     override fun isApplicable(kotlinCompilation: KotlinCompilation<*>): Boolean = true
 
     override fun getCompilerPluginId(): String = DATA_API_PLUGIN_ID
 
-    // A compiler plugin is binary compatible only with the compiler it was built against, so when
-    // an artifact built against the consumer's own Kotlin was published, that is the one to use.
-    // Falling back to the plain artifact rather than failing is deliberate: the fallback is what
-    // every consumer got before this existed, and it works for as long as the FIR/IR API this
-    // plugin uses has not moved — which is most of the time, and never worth a hard failure.
     override fun getPluginArtifact(): SubpluginArtifact = SubpluginArtifact(
         groupId = GROUP,
         artifactId = COMPILER_PLUGIN_ARTIFACT,
-        version = consumerKotlinVersion
-            ?.takeIf { it in SUPPORTED_KOTLIN_COMPILERS }
-            ?.let { "$it-$DATA_API_VERSION" }
-            ?: DATA_API_VERSION
+        version = DATA_API_VERSION
     )
 
     override fun applyToCompilation(
         kotlinCompilation: KotlinCompilation<*>
-    ): Provider<List<SubpluginOption>> {
-        val project = kotlinCompilation.target.project
-        val firIdeMode = project.extensions
-            .getByType(DataApiExtension::class.java)
-            .firIdeMode
-        return firIdeMode.map { mode ->
-            // the default is not sent at all: it is what the compiler plugin assumes anyway, and a
-            // build that never touches the mode must keep compiling against a compiler plugin
-            // resolved to a version predating the option, which would reject it as unsupported.
-            // `InternalSubpluginOption` is the variant excluded from the compile task's input
-            // tracking — a CLI compilation ignores the mode by construction, so tracking it would
-            // invalidate every compilation and miss every build cache entry over an editor setting
-            // that provably cannot change the output
-            if (mode == DEFAULT_FIR_IDE_MODE) emptyList()
-            else listOf<SubpluginOption>(
-                InternalSubpluginOption(FIR_IDE_MODE_OPTION_NAME, mode.name.lowercase())
-            )
-        }
-    }
+    ): Provider<List<SubpluginOption>> =
+        kotlinCompilation.target.project.provider { emptyList() }
 
 }
 
 private fun artifact(name: String): String = "$GROUP:$name:${DATA_API_VERSION}"
+
+/**
+ * Tells the symbol processor whether the module is in explicit API mode, which decides whether
+ * the generated declarations spell out `public`.
+ *
+ * As a *provider*, because `kotlin { explicitApi() }` runs after this plugin is applied; one that
+ * always has a value, because KSP keeps its arguments in a `MapProperty`, which a single absent
+ * entry makes absent as a whole; and through reflection, because this plugin does not compile
+ * against KSP's.
+ */
+private fun Project.wireExplicitApi() {
+    val explicitApi = provider {
+        val mode = (extensions.findByName("kotlin") as? KotlinBaseExtension)?.explicitApi
+        (mode != null && mode != ExplicitApiMode.Disabled).toString()
+    }
+    val ksp = extensions.getByName(KSP_EXTENSION_NAME)
+    ksp.javaClass
+        .getMethod("arg", String::class.java, Provider::class.java)
+        .invoke(ksp, EXPLICIT_API_OPTION, explicitApi)
+}
+
+private fun Project.wireSymbolProcessor() {
+    wireExplicitApi()
+    val processor = artifact(SYMBOL_PROCESSOR_ARTIFACT)
+    if (!pluginManager.hasPlugin(KOTLIN_MPP_PLUGIN_ID)) {
+        dependencies.add("ksp", processor)
+        return
+    }
+    dependencies.add("kspCommonMainMetadata", processor)
+    // reached through the interfaces of kotlin-gradle-plugin-api rather than through
+    // KotlinMultiplatformExtension: that API is all this plugin compiles against — a dependency
+    // on the full Kotlin Gradle plugin would be published onto every consumer's buildscript
+    // classpath
+    val kotlin = extensions.findByName("kotlin")
+    (kotlin as? KotlinSourceSetContainer)
+        ?.sourceSets
+        ?.named("commonMain") { it.kotlin.srcDir(KSP_COMMON_MAIN_SOURCES) }
+    // depended on as a *collection* rather than by name: KSP creates the metadata task only for a
+    // project with more than one target, and a name that does not resolve fails the whole build
+    // rather than the compilation that needed it
+    val kspCommonMain = tasks.matching { it.name == KSP_COMMON_MAIN_TASK }
+    tasks.withType(KotlinCompilationTask::class.java).configureEach {
+        if (it.name != KSP_COMMON_MAIN_TASK) it.dependsOn(kspCommonMain)
+    }
+    tasks.matching { it.name.startsWith("ksp") && it.name != KSP_COMMON_MAIN_TASK }
+        .configureEach { it.dependsOn(kspCommonMain) }
+    wireSingleTarget(processor)
+}
+
+/**
+ * Makes a multiplatform project with a **single target** work, where KSP runs no common
+ * generation at all — there is no metadata compilation worth one — and the builders of the
+ * `@DataApi` classes in `commonMain` would silently never exist.
+ *
+ * The processor is handed to that one target instead, and what it generates is moved from the
+ * target's source set, where KSP registers it, into `commonMain`: common code cannot see a
+ * declaration of a platform source set, even in the one compilation both are part of.
+ *
+ * How many targets there are is known only once the build script has run, and `afterEvaluate` is
+ * too late, KSP having looked at its configurations by then — so everything here is lazy,
+ * decided when it is asked for.
+ */
+private fun Project.wireSingleTarget(processor: String) {
+    val kotlin = extensions.findByName("kotlin")
+    val targets = (kotlin as? KotlinTargetsContainer)?.targets ?: return
+    val sourceSets = (kotlin as? KotlinSourceSetContainer)?.sourceSets ?: return
+    // the name of the single target, or null when there are several
+    val singleTarget = provider {
+        targets.singleOrNull { it.platformType != KotlinPlatformType.common }?.name
+    }
+    fun String.capitalized() = replaceFirstChar(Char::uppercase)
+    val generated = singleTarget.flatMap { target ->
+        layout.buildDirectory.dir("generated/ksp/$target/${target}Main/kotlin")
+    }
+    configurations.matching { it.name.startsWith("ksp") }.configureEach { configuration ->
+        configuration.dependencies.addAllLater(
+            singleTarget.map { target ->
+                if (configuration.name == "ksp${target.capitalized()}") {
+                    listOf(dependencies.create(processor))
+                } else emptyList()
+            }.orElse(emptyList())
+        )
+    }
+    sourceSets.configureEach { sourceSet ->
+        if (sourceSet.name == "commonMain") {
+            sourceSet.kotlin.srcDir(generated.map { listOf(it) }.orElse(emptyList()))
+        } else {
+            sourceSet.kotlin.exclude { element ->
+                generated.orNull?.asFile?.let { element.file.startsWith(it) } ?: false
+            }
+        }
+    }
+    // the target's own compilation waits for its KSP task already; the others reading commonMain
+    // have to be told
+    tasks.withType(KotlinCompilationTask::class.java).configureEach { task ->
+        if (!task.name.startsWith("ksp")) {
+            task.dependsOn(
+                singleTarget.map { target ->
+                    tasks.matching { it.name == "kspKotlin${target.capitalized()}" }
+                }.orElse(tasks.matching { false })
+            )
+        }
+    }
+}

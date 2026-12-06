@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 Kazimierz Pogoda / Xemantic
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,20 +14,20 @@
  * limitations under the License.
  */
 
-@file:OptIn(ExperimentalWasmDsl::class)
-
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 // End-to-end consumer module for the @DataApi toolchain. Not published. It wires the toolchain
-// the same way DataApiGradlePlugin would for a real consumer, but with project dependencies so
-// the build exercises the in-repo compiler plugin directly across every target:
-//  - commonMainImplementation(annotations)   -> the @DataApi annotation,
-//  - kotlinCompilerPluginClasspath(compiler)  -> FIR constructor privatization + nested Builder
-//                                                generation (with IR-generated bodies), added to
-//                                                every compilation's compiler-plugin classpath.
+// the way DataApiGradlePlugin does for a real consumer, but with project dependencies, so that the
+// build exercises the in-repo modules directly across every target:
+//  - the annotations, on commonMain,
+//  - the symbol processor, in a single generation pass over the common code,
+//  - the compiler plugin, on every compilation's compiler-plugin classpath.
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.plugin.serialization)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.dokka)
     id("xemantic.data.api.convention")
 }
 
@@ -46,37 +46,35 @@ kotlin {
         d8()
     }
 
+    @OptIn(ExperimentalWasmDsl::class)
     wasmWasi {
-        nodejs()
+        wasmtime()
     }
 
     // native, see https://kotlinlang.org/docs/native-target-support.html
     // tier 1
     macosArm64()
     iosSimulatorArm64()
-    iosX64()
     iosArm64()
 
     // tier 2
     linuxX64()
     linuxArm64()
     watchosSimulatorArm64()
-    watchosArm32()
     watchosArm64()
     tvosSimulatorArm64()
     tvosArm64()
 
     // tier 3
-    androidNativeArm32()
-    androidNativeArm64()
-    androidNativeX86()
-    androidNativeX64()
     mingwX64()
     watchosDeviceArm64()
+    iosX64()
 
     sourceSets {
 
         commonMain {
+            // KSP writes the builders here; the source set has to be told about it
+            kotlin.srcDir("build/generated/ksp/metadata/commonMain/kotlin")
             dependencies {
                 implementation(project(":xemantic-kotlin-data-api-annotations"))
                 // the @DataApi and the kotlinx.serialization compiler plugins both want to
@@ -103,14 +101,42 @@ kotlin {
 
 }
 
-// Exercise the in-repo compiler plugin directly: add it to every compilation's compiler-plugin
-// classpath (one such configuration is created per target/compilation by the KMP plugin).
 dependencies {
+    // a single generation pass over the metadata (common) compilation, rather than one per target,
+    // which is what puts the generated builders into commonMain
+    add("kspCommonMainMetadata", project(":xemantic-kotlin-data-api-ksp"))
+    // one compiler-plugin classpath configuration is created per target/compilation
     configurations
         .matching { it.name.startsWith("kotlinCompilerPluginClasspath") }
         .configureEach {
             add(name, project(":xemantic-kotlin-data-api-compiler-plugin"))
         }
+}
+
+// Every compilation waits for the single generation pass. So do the *other* KSP tasks: the KSP
+// plugin creates one per compilation even though only `kspCommonMainMetadata` has a processor, and
+// each of them reads commonMain — which now contains a generated directory, so Gradle fails
+// validation on the undeclared dependency until they are told about it too.
+val kspCommonMain = "kspCommonMainKotlinMetadata"
+
+tasks.withType<KotlinCompilationTask<*>>().configureEach {
+    if (name != kspCommonMain) dependsOn(kspCommonMain)
+}
+
+tasks.matching { it.name.startsWith("ksp") && it.name != kspCommonMain }.configureEach {
+    dependsOn(kspCommonMain)
+}
+
+// Dokka leaves everything under build/generated out by default, which here is exactly what is
+// worth documenting: the builders are the place a property's KDoc is meant to end up
+dokka {
+    dokkaSourceSets.configureEach {
+        suppressGeneratedFiles.set(false)
+    }
+}
+
+tasks.matching { it.name.startsWith("dokkaGenerate") }.configureEach {
+    dependsOn(kspCommonMain)
 }
 
 // skip tests which require XCode components to be installed
