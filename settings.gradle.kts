@@ -22,6 +22,7 @@ rootProject.name = "xemantic-kotlin-data-api"
 
 include(
     ":xemantic-kotlin-data-api-annotations",
+    ":xemantic-kotlin-data-api-json",
     ":xemantic-kotlin-data-api-compiler-plugin",
     ":xemantic-kotlin-data-api-ksp",
     ":xemantic-kotlin-data-api-gradle-plugin",

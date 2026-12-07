@@ -81,6 +81,8 @@ kotlin {
                 // contribute a companion object to the same class, which is the interop this
                 // module has to keep exercising
                 implementation(libs.kotlinx.serialization.json)
+                // the serializer of a bag of additional properties, wrapped around a @DataApi class
+                implementation(project(":xemantic-kotlin-data-api-json"))
             }
         }
 
