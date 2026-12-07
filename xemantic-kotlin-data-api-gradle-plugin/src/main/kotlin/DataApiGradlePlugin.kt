@@ -19,6 +19,8 @@ package com.xemantic.kotlin.data.api.gradle
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Input
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode
 import org.jetbrains.kotlin.gradle.dsl.KotlinBaseExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
@@ -29,6 +31,8 @@ import org.jetbrains.kotlin.gradle.plugin.KotlinTargetsContainer
 import org.jetbrains.kotlin.gradle.plugin.SubpluginArtifact
 import org.jetbrains.kotlin.gradle.plugin.SubpluginOption
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+import java.io.File
+import java.net.URLEncoder
 
 private const val GROUP = "com.xemantic.kotlin"
 private const val COMPILER_PLUGIN_ARTIFACT = "xemantic-kotlin-data-api-compiler-plugin"
@@ -41,14 +45,16 @@ private const val KSP_PLUGIN_ID = "com.google.devtools.ksp"
 
 private const val KSP_EXTENSION_NAME = "ksp"
 
-// must match the option the symbol processor reads, its own EXPLICIT_API_OPTION
+// both must match the options the symbol processor reads, its own constants of the same names;
+// the second holds the absolute directories of commonMain, each URL-encoded, separated by ':'
 private const val EXPLICIT_API_OPTION = "com.xemantic.kotlin.data.api.explicitApi"
+private const val COMMON_MAIN_OPTION = "com.xemantic.kotlin.data.api.commonMain"
 
 // the single generation pass over the metadata (common) compilation, which is what puts the
 // generated builders into commonMain rather than into one copy per target
 private const val KSP_COMMON_MAIN_TASK = "kspCommonMainKotlinMetadata"
 
-private const val KSP_COMMON_MAIN_SOURCES = "build/generated/ksp/metadata/commonMain/kotlin"
+private const val KSP_COMMON_MAIN_SOURCES = "generated/ksp/metadata/commonMain/kotlin"
 
 private const val KOTLIN_JVM_PLUGIN_ID = "org.jetbrains.kotlin.jvm"
 private const val KOTLIN_ANDROID_PLUGIN_ID = "org.jetbrains.kotlin.android"
@@ -106,13 +112,17 @@ class DataApiGradlePlugin : Plugin<Project> {
 class DataApiCompilerPluginSupport : KotlinCompilerPluginSupportPlugin {
 
     override fun apply(target: Project) {
+        // `api`, not `implementation`: a generated builder is annotated with them, and is public
+        // API whenever the class is. A module depending on this one has to see @DataApiDsl to
+        // know it is a @DslMarker, or the property of an outer builder silently resolves inside
+        // a nested block
         fun wireAnnotations(configuration: String) {
             target.dependencies.add(configuration, artifact(ANNOTATIONS_ARTIFACT))
         }
-        target.pluginManager.withPlugin(KOTLIN_JVM_PLUGIN_ID) { wireAnnotations("implementation") }
-        target.pluginManager.withPlugin(KOTLIN_ANDROID_PLUGIN_ID) { wireAnnotations("implementation") }
+        target.pluginManager.withPlugin(KOTLIN_JVM_PLUGIN_ID) { wireAnnotations("api") }
+        target.pluginManager.withPlugin(KOTLIN_ANDROID_PLUGIN_ID) { wireAnnotations("api") }
         target.pluginManager.withPlugin(KOTLIN_MPP_PLUGIN_ID) {
-            wireAnnotations("commonMainImplementation")
+            wireAnnotations("commonMainApi")
         }
         // whichever of the two is applied first: a Kotlin plugin is there by now, and this runs
         // as soon as KSP is too — in time for KSP, which decides what to run from the dependencies
@@ -140,23 +150,93 @@ class DataApiCompilerPluginSupport : KotlinCompilerPluginSupportPlugin {
 private fun artifact(name: String): String = "$GROUP:$name:${DATA_API_VERSION}"
 
 /**
- * Tells the symbol processor whether the module is in explicit API mode, which decides whether
- * the generated declarations spell out `public`.
+ * Hands an option to the symbol processor.
  *
- * As a *provider*, because `kotlin { explicitApi() }` runs after this plugin is applied; one that
- * always has a value, because KSP keeps its arguments in a `MapProperty`, which a single absent
- * entry makes absent as a whole; and through reflection, because this plugin does not compile
- * against KSP's.
+ * As a *provider*, because what it says is decided by a build script that runs after this plugin
+ * is applied; one that always has a value, because KSP keeps its arguments in a `MapProperty`,
+ * which a single absent entry makes absent as a whole; and through reflection, because this
+ * plugin does not compile against KSP's.
  */
-private fun Project.wireExplicitApi() {
-    val explicitApi = provider {
-        val mode = (extensions.findByName("kotlin") as? KotlinBaseExtension)?.explicitApi
-        (mode != null && mode != ExplicitApiMode.Disabled).toString()
-    }
+private fun Project.kspArgument(name: String, value: Provider<String>) {
     val ksp = extensions.getByName(KSP_EXTENSION_NAME)
     ksp.javaClass
         .getMethod("arg", String::class.java, Provider::class.java)
-        .invoke(ksp, EXPLICIT_API_OPTION, explicitApi)
+        .invoke(ksp, name, value)
+}
+
+/**
+ * Tells the symbol processor whether the module is in explicit API mode, which decides whether
+ * the generated declarations spell out `public`.
+ */
+private fun Project.wireExplicitApi() {
+    kspArgument(
+        EXPLICIT_API_OPTION,
+        provider {
+            val mode = (extensions.findByName("kotlin") as? KotlinBaseExtension)?.explicitApi
+            (mode != null && mode != ExplicitApiMode.Disabled).toString()
+        }
+    )
+}
+
+/**
+ * Tells the symbol processor where `commonMain` is, the one source set it generates for.
+ *
+ * With several targets it sees nothing else anyway. With a single one it runs on that target's
+ * compilation, the source set of the target included, and what it generates is moved into
+ * `commonMain` — from where a class of the target is an unresolved reference in a file its
+ * author cannot edit. Left alone instead, such a class is reported by the compiler plugin as
+ * having no builder, which is what happens to it with several targets.
+ */
+private fun Project.wireCommonMain() {
+    val directories = provider {
+        (extensions.findByName("kotlin") as? KotlinSourceSetContainer)
+            ?.sourceSets
+            ?.findByName("commonMain")
+            ?.kotlin
+            ?.srcDirs
+            .orEmpty()
+            .toList()
+    }
+    val ksp = extensions.getByName(KSP_EXTENSION_NAME)
+    ksp.javaClass
+        .getMethod("arg", CommandLineArgumentProvider::class.java)
+        .invoke(ksp, CommonMainArgument(directories, projectDir))
+}
+
+/**
+ * The directories of `commonMain`, handed to the symbol processor as the absolute paths it
+ * compares the files it is given against — anything less is a guess: a directory matched by its
+ * path relative to the project is also found in the middle of an unrelated path, that of another
+ * source set or of the checkout itself.
+ *
+ * Which is why this is an argument *provider* and not an option like the other: an absolute path
+ * among the inputs of a KSP task would be a build cache miss on every other checkout, and here
+ * the argument is no input at all, the task being told the [locations] instead.
+ */
+internal class CommonMainArgument(
+    private val directories: Provider<List<File>>,
+    private val projectDirectory: File
+) : CommandLineArgumentProvider {
+
+    /** Where the directories are, relative to the project wherever they are inside it. */
+    @get:Input
+    val locations: Provider<List<String>> = directories.map { directories ->
+        directories.map {
+            if (it.startsWith(projectDirectory)) {
+                it.relativeTo(projectDirectory).invariantSeparatorsPath
+            } else it.absolutePath
+        }
+    }
+
+    // KSP takes an argument only as `name=value` with no whitespace in either, which a path is
+    // free to contain — so each is encoded, leaving ':' to separate them as a bonus
+    override fun asArguments(): Iterable<String> {
+        val paths = directories.get().map { URLEncoder.encode(it.absolutePath, Charsets.UTF_8) }
+        return if (paths.isEmpty()) emptyList() else {
+            listOf("$COMMON_MAIN_OPTION=${paths.joinToString(":")}")
+        }
+    }
+
 }
 
 private fun Project.wireSymbolProcessor() {
@@ -164,26 +244,51 @@ private fun Project.wireSymbolProcessor() {
     val processor = artifact(SYMBOL_PROCESSOR_ARTIFACT)
     if (!pluginManager.hasPlugin(KOTLIN_MPP_PLUGIN_ID)) {
         dependencies.add("ksp", processor)
+        // any other source set may well declare `@DataApi` classes of its own — the tests, test
+        // fixtures, another test suite, an Android variant — and `ksp` alone does not reach
+        // them, whatever KSP says about handing it to every compilation: without this, such a
+        // compilation reports each of them as having no builder. KSP names a configuration
+        // after each source set, and when it creates one is its own business — hence lazily
+        val sourceSets = (extensions.findByName("kotlin") as? KotlinSourceSetContainer)?.sourceSets
+        sourceSets?.configureEach { sourceSet ->
+            val name = "ksp" + sourceSet.name.replaceFirstChar(Char::uppercase)
+            configurations.matching { it.name == name }.configureEach {
+                it.dependencies.add(dependencies.create(processor))
+            }
+        }
         return
     }
+    wireCommonMain()
     dependencies.add("kspCommonMainMetadata", processor)
     // reached through the interfaces of kotlin-gradle-plugin-api rather than through
     // KotlinMultiplatformExtension: that API is all this plugin compiles against — a dependency
     // on the full Kotlin Gradle plugin would be published onto every consumer's buildscript
     // classpath
     val kotlin = extensions.findByName("kotlin")
-    (kotlin as? KotlinSourceSetContainer)
-        ?.sourceSets
-        ?.named("commonMain") { it.kotlin.srcDir(KSP_COMMON_MAIN_SOURCES) }
     // depended on as a *collection* rather than by name: KSP creates the metadata task only for a
     // project with more than one target, and a name that does not resolve fails the whole build
     // rather than the compilation that needed it
     val kspCommonMain = tasks.matching { it.name == KSP_COMMON_MAIN_TASK }
+    (kotlin as? KotlinSourceSetContainer)
+        ?.sourceSets
+        ?.named("commonMain") {
+            // a plain directory, and deliberately not one `builtBy` the task writing it: that
+            // task reads commonMain itself, and would end up depending on itself
+            it.kotlin.srcDir(layout.buildDirectory.dir(KSP_COMMON_MAIN_SOURCES))
+        }
     tasks.withType(KotlinCompilationTask::class.java).configureEach {
         if (it.name != KSP_COMMON_MAIN_TASK) it.dependsOn(kspCommonMain)
     }
-    tasks.matching { it.name.startsWith("ksp") && it.name != KSP_COMMON_MAIN_TASK }
-        .configureEach { it.dependsOn(kspCommonMain) }
+    // so every other reader of commonMain has to be told one by one, or Gradle fails the build
+    // over the undeclared dependency: the KSP tasks of the targets, the sources jars any
+    // published library builds, and Dokka once it is asked to document generated sources
+    tasks.matching {
+        it.name != KSP_COMMON_MAIN_TASK && (
+            it.name.startsWith("ksp") ||
+                it.name.endsWith("ourcesJar") ||
+                it.name.startsWith("dokkaGenerate")
+            )
+    }.configureEach { it.dependsOn(kspCommonMain) }
     wireSingleTarget(processor)
 }
 
@@ -208,6 +313,18 @@ private fun Project.wireSingleTarget(processor: String) {
     val singleTarget = provider {
         targets.singleOrNull { it.platformType != KotlinPlatformType.common }?.name
     }
+    // an Android target is the one this cannot be done for: KSP runs there once per build
+    // variant, or under a task named after the source set, and never as the one task of the
+    // target the rest of this function counts on — the builders would silently not exist
+    afterEvaluate {
+        val single = targets.singleOrNull { it.platformType != KotlinPlatformType.common }
+        check(single?.platformType != KotlinPlatformType.androidJvm) {
+            "The '$DATA_API_PLUGIN_ID' plugin does not support a multiplatform project whose " +
+                "only target is Android, which project '$path' is: the builder DSL is " +
+                "generated in a single pass over 'commonMain', and KSP makes none for such " +
+                "a project — declare another target next to it"
+        }
+    }
     fun String.capitalized() = replaceFirstChar(Char::uppercase)
     val generated = singleTarget.flatMap { target ->
         layout.buildDirectory.dir("generated/ksp/$target/${target}Main/kotlin")
@@ -221,24 +338,31 @@ private fun Project.wireSingleTarget(processor: String) {
             }.orElse(emptyList())
         )
     }
+    val kspSingleTarget = singleTarget.map { target ->
+        tasks.matching { it.name == "kspKotlin${target.capitalized()}" }
+    }.orElse(tasks.matching { false })
     sourceSets.configureEach { sourceSet ->
         if (sourceSet.name == "commonMain") {
-            sourceSet.kotlin.srcDir(generated.map { listOf(it) }.orElse(emptyList()))
+            // a plain directory here as well, and not one `builtBy` the task writing it: once
+            // KSP isolates projects, that task depends on whatever builds the source sets it
+            // reads, commonMain among them, and so on itself
+            sourceSet.kotlin.srcDir(files(generated.map { listOf(it) }.orElse(emptyList())))
         } else {
-            sourceSet.kotlin.exclude { element ->
-                generated.orNull?.asFile?.let { element.file.startsWith(it) } ?: false
+            // where KSP registers what it generates depends on whether it isolates projects
+            @Suppress("OPT_IN_USAGE")
+            listOf(sourceSet.kotlin, sourceSet.generatedKotlin).forEach { sources ->
+                sources.exclude { element ->
+                    generated.orNull?.asFile?.let { element.file.startsWith(it) } ?: false
+                }
             }
         }
     }
     // the target's own compilation waits for its KSP task already; the others reading commonMain
-    // have to be told
+    // have to be told, one by one as with several targets
     tasks.withType(KotlinCompilationTask::class.java).configureEach { task ->
-        if (!task.name.startsWith("ksp")) {
-            task.dependsOn(
-                singleTarget.map { target ->
-                    tasks.matching { it.name == "kspKotlin${target.capitalized()}" }
-                }.orElse(tasks.matching { false })
-            )
-        }
+        if (!task.name.startsWith("ksp")) task.dependsOn(kspSingleTarget)
     }
+    tasks.matching {
+        it.name.endsWith("ourcesJar") || it.name.startsWith("dokkaGenerate")
+    }.configureEach { it.dependsOn(kspSingleTarget) }
 }

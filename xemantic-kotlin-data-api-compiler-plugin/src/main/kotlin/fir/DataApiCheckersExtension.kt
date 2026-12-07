@@ -34,23 +34,28 @@ import org.jetbrains.kotlin.fir.declarations.hasAnnotation
  * compiler crash, broken bytecode or a runtime failure deep inside the generated `build()`.
  */
 class DataApiCheckersExtension(
-    session: FirSession
+    session: FirSession,
+    requireBuilder: Boolean = true
 ) : FirAdditionalCheckersExtension(session) {
 
     override val declarationCheckers: DeclarationCheckers = object : DeclarationCheckers() {
         override val regularClassCheckers: Set<FirRegularClassChecker> =
-            setOf(DataApiClassChecker)
+            setOf(DataApiClassChecker(requireBuilder))
     }
 
 }
 
-private object DataApiClassChecker : FirRegularClassChecker(MppCheckerKind.Common) {
+private class DataApiClassChecker(
+    private val requireBuilder: Boolean
+) : FirRegularClassChecker(MppCheckerKind.Common) {
 
     context(context: CheckerContext, reporter: DiagnosticReporter)
     override fun check(declaration: FirRegularClass) {
         val symbol = declaration.symbol
         if (!symbol.hasAnnotation(DATA_API_ANNOTATION_CLASS_ID, context.session)) return
-        val violation = symbol.dataApiViolation(context.session) ?: return
+        val violation = symbol.dataApiViolation(context.session)
+            ?: symbol.resolvedDataApiViolation(context, requireBuilder)
+            ?: return
         reporter.reportOn(
             declaration.source,
             DataApiErrors.UNSUPPORTED_DATA_API_CLASS,

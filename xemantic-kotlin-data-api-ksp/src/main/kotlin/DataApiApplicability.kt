@@ -19,7 +19,10 @@ package com.xemantic.kotlin.data.api.ksp
 import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.isLocal
 import com.google.devtools.ksp.symbol.ClassKind
+import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.Modifier
 import com.google.devtools.ksp.symbol.Variance
 import com.google.devtools.ksp.symbol.Visibility
@@ -42,8 +45,10 @@ internal fun KSClassDeclaration.dataApiViolation(
     val name = simpleName.asString()
 
     if (classKind != ClassKind.CLASS) {
+        // spelled as in source, `enum class` rather than KSP's `enum_class`, which is also how
+        // the compiler plugin words the same mistake
         return "'@DataApi' is applicable only to a class, but '$name' is declared as " +
-            "'${classKind.type}'"
+            "'${classKind.type.replace('_', ' ')}'"
     }
     if (Modifier.INNER in modifiers) return "'@DataApi' is not applicable to an inner class"
     // tested before the nested-class rule, which a local class would otherwise trip with the
@@ -75,6 +80,13 @@ internal fun KSClassDeclaration.dataApiViolation(
         return "'@DataApi' is not applicable to $subject — its builder is generated into a " +
             "file of its own, which could not refer to it"
     }
+    // everything generated for a class behind an opt-in marker has to name the marker, to
+    // repeat it or to opt into it
+    optInMarkers().firstOrNull { it.isOutOfReach() }?.let {
+        return "'@DataApi' is not applicable to a class requiring an opt-in to " +
+            "'${it.simpleName.asString()}', which is out of reach — its builder is generated " +
+            "into a file of its own, which could not refer to the marker"
+    }
     factoryHostViolation()?.let { return it }
     // the builder is a sibling of the class rather than nested in it, so its name is taken from
     // the package: left to collide, the clash is reported as a redeclaration inside a generated
@@ -94,6 +106,15 @@ internal fun KSClassDeclaration.dataApiViolation(
 
     val constructor = primaryConstructor
         ?: return "'@DataApi' requires a primary constructor, which '$name' does not declare"
+
+    // the generated `build()` is the one caller of this constructor, from a file of its own,
+    // which a private one is out of reach of — unlike a protected one, the builder being a
+    // class of the same package, which is as far as the JVM's `protected` reaches
+    if (constructor.getVisibility() == Visibility.PRIVATE) {
+        return "'@DataApi' requires a primary constructor its generated builder can call, " +
+            "but the one of '$name' is declared 'private' — drop the modifier, the " +
+            "constructor is made 'internal' anyway"
+    }
 
     val propertyVisibilities = getAllProperties()
         .associate { it.simpleName.asString() to it.getVisibility() }
@@ -132,6 +153,36 @@ internal val ASSIGNABLE_VISIBILITIES = setOf(Visibility.PUBLIC, Visibility.INTER
 /** This class preceded by every class it is nested in, innermost first. */
 internal fun KSClassDeclaration.enclosingChain(): List<KSClassDeclaration> =
     generateSequence(this) { it.parentDeclaration as? KSClassDeclaration }.toList()
+
+/**
+ * The opt-in markers this class requires of whatever refers to it or constructs it: the ones the
+ * class, a class it is nested in, or its primary constructor is annotated with.
+ */
+internal fun KSClassDeclaration.optInMarkers(): List<KSDeclaration> =
+    (enclosingChain() + listOfNotNull(primaryConstructor))
+        .flatMap { it.annotations }
+        .map { it.annotationType.resolve().declaration }
+        .filter { marker -> marker.annotations.any { it.isAnnotation("kotlin.RequiresOptIn") } }
+        .distinct()
+
+/**
+ * Whether a file other than the one declaring this cannot name it: a `private`, `protected` or
+ * local declaration, or one nested in such a declaration.
+ */
+internal fun KSDeclaration.isOutOfReach(): Boolean =
+    generateSequence(this) { it.parentDeclaration }.any {
+        it.getVisibility() in setOf(Visibility.PRIVATE, Visibility.PROTECTED, Visibility.LOCAL)
+    }
+
+/**
+ * Whether this is the annotation called [qualifiedName], however it is written: [shortName] is
+ * the name as spelled in source, which an import alias or a type alias makes any other.
+ */
+internal fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean {
+    var declaration = annotationType.resolve().declaration
+    while (declaration is KSTypeAlias) declaration = declaration.type.resolve().declaration
+    return declaration.qualifiedName?.asString() == qualifiedName
+}
 
 /** The name of this class within its package, `Outer.Inner` for a nested one. */
 internal val KSClassDeclaration.relativeName: String

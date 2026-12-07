@@ -74,7 +74,7 @@ kotlin {
 
         commonMain {
             // KSP writes the builders here; the source set has to be told about it
-            kotlin.srcDir("build/generated/ksp/metadata/commonMain/kotlin")
+            kotlin.srcDir(layout.buildDirectory.dir("generated/ksp/metadata/commonMain/kotlin"))
             dependencies {
                 implementation(project(":xemantic-kotlin-data-api-annotations"))
                 // the @DataApi and the kotlinx.serialization compiler plugins both want to
@@ -116,14 +116,21 @@ dependencies {
 // Every compilation waits for the single generation pass. So do the *other* KSP tasks: the KSP
 // plugin creates one per compilation even though only `kspCommonMainMetadata` has a processor, and
 // each of them reads commonMain — which now contains a generated directory, so Gradle fails
-// validation on the undeclared dependency until they are told about it too.
+// validation on the undeclared dependency until they are told about it too. The same goes for every
+// other reader of commonMain: a sources jar, and Dokka.
 val kspCommonMain = "kspCommonMainKotlinMetadata"
 
 tasks.withType<KotlinCompilationTask<*>>().configureEach {
     if (name != kspCommonMain) dependsOn(kspCommonMain)
 }
 
-tasks.matching { it.name.startsWith("ksp") && it.name != kspCommonMain }.configureEach {
+tasks.matching {
+    it.name != kspCommonMain && (
+        it.name.startsWith("ksp") ||
+            it.name.endsWith("ourcesJar") ||
+            it.name.startsWith("dokkaGenerate")
+        )
+}.configureEach {
     dependsOn(kspCommonMain)
 }
 
@@ -133,10 +140,6 @@ dokka {
     dokkaSourceSets.configureEach {
         suppressGeneratedFiles.set(false)
     }
-}
-
-tasks.matching { it.name.startsWith("dokkaGenerate") }.configureEach {
-    dependsOn(kspCommonMain)
 }
 
 // skip tests which require XCode components to be installed

@@ -19,6 +19,9 @@ package com.xemantic.kotlin.data.api.gradle
 import com.xemantic.kotlin.test.assert
 import kotlin.test.Test
 
+// only ever configured, never built with: these tests have no Android SDK to count on
+private const val ANDROID_PLUGIN_VERSION = "9.5.3"
+
 private const val PLUGIN = """id("com.xemantic.kotlin.data.api") version "%s""""
 
 /**
@@ -141,6 +144,245 @@ class DataApiGradlePluginTest {
     }
 
     @Test
+    fun `should let the sources jar of a multiplatform project wait for the generated sources`() {
+        // given
+        // every reader of commonMain reads the generated directory too, not only the compilations
+        // — the sources jar of a published library first of all — and Gradle fails the build
+        // over a reader that was not told which task writes it
+        val project = multiplatformProject(targets = "jvm(); js { nodejs() }")
+
+        // then
+        project.build("sourcesJar", "jvmSourcesJar", "compileKotlinJvm")
+    }
+
+    @Test
+    fun `should let the sources jar of a single target project wait for the generated sources`() {
+        // given
+        val project = multiplatformProject(targets = "jvm()")
+
+        // then
+        project.build("sourcesJar", "jvmSourcesJar", "compileKotlinJvm")
+    }
+
+    @Test
+    fun `should generate the DSL for a single target where KSP isolates projects`() {
+        // given
+        // isolating projects, KSP makes its task depend on whatever builds the source sets
+        // it reads — and the generated directory is in commonMain, written by that very task
+        val project = multiplatformProject(targets = "jvm()").apply {
+            file("gradle.properties", "ksp.project.isolation.enabled=true")
+        }
+
+        // then
+        project.build("sourcesJar", "compileKotlinJvm")
+    }
+
+    @Test
+    fun `should explain a multiplatform class the symbol processor does not reach`() {
+        // given
+        // the processor makes one pass, over commonMain, while the compiler plugin runs on
+        // every compilation and lowers the constructors of a class wherever it is declared
+        val project = multiplatformProject(targets = "jvm(); js { nodejs() }").apply {
+            file("src/jvmMain/kotlin/Local.kt", LOCAL)
+        }
+
+        // when
+        val result = project.buildAndFail("compileKotlinJvm")
+
+        // then
+        assert(
+            "'@DataApi' generates the builder DSL of 'Local' with a symbol processor, but " +
+                "there is no 'LocalBuilder'" in result.output
+        )
+    }
+
+    @Test
+    fun `should explain a class of the single target the symbol processor does not generate for`() {
+        // given
+        // with a single target the processor does see the class, on the compilation of that
+        // target — and everything it generates goes into commonMain, which does not
+        val project = multiplatformProject(targets = "jvm()").apply {
+            file("src/jvmMain/kotlin/Local.kt", LOCAL)
+        }
+
+        // when
+        val result = project.buildAndFail("compileKotlinJvm")
+
+        // then
+        assert(
+            "'@DataApi' generates the builder DSL of 'Local' with a symbol processor, but " +
+                "there is no 'LocalBuilder'" in result.output
+        )
+        assert("Unresolved reference" !in result.output)
+    }
+
+    @Test
+    fun `should generate the DSL for the tests of a JVM project`() {
+        // given
+        val project = jvmProject().apply {
+            file(
+                "src/test/kotlin/Fixture.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Fixture(val id: String)
+                
+                fun fixture(): Fixture = Fixture { id = "1" }
+                """.trimIndent()
+            )
+        }
+
+        // then
+        project.build("compileTestKotlin")
+    }
+
+    @Test
+    fun `should generate the DSL for the test fixtures of a JVM project`() {
+        // given
+        // any source set gets a compilation of its own, which the compiler plugin runs on, and
+        // so has to get the symbol processor too
+        val project = jvmProject(plugins = "$ksp\n`java-test-fixtures`").apply {
+            file(
+                "src/testFixtures/kotlin/Fixture.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Fixture(val id: String)
+                
+                fun fixture(): Fixture = Fixture { id = "1" }
+                """.trimIndent()
+            )
+        }
+
+        // then
+        project.build("compileTestFixturesKotlin")
+    }
+
+    @Test
+    fun `should keep the DSL scope of a library for the modules depending on it`() {
+        // given
+        // a builder is public API annotated with @DataApiDsl, and it is that annotation being a
+        // @DslMarker which keeps an outer builder's property out of a nested block — as long
+        // as the module compiling the call site can see the annotation class
+        val project = ConsumerProject(
+            settings = """include(":library", ":app")""",
+            // declared once, for both modules to apply: a Kotlin plugin loaded per module is
+            // a configuration error of its own
+            buildScript = """
+                plugins {
+                    kotlin("jvm") version "$KOTLIN_VERSION" apply false
+                    $ksp apply false
+                    $plugin apply false
+                }
+            """.trimIndent()
+        ).apply {
+            file(
+                "library/build.gradle.kts",
+                """
+                plugins {
+                    kotlin("jvm")
+                    id("com.google.devtools.ksp")
+                    id("com.xemantic.kotlin.data.api")
+                }
+                """.trimIndent()
+            )
+            file(
+                "library/src/main/kotlin/Company.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Address(val city: String)
+                
+                @DataApi
+                class Company(val name: String, val headquarters: Address)
+                """.trimIndent()
+            )
+            file(
+                "app/build.gradle.kts",
+                """
+                plugins {
+                    kotlin("jvm")
+                }
+                dependencies {
+                    implementation(project(":library"))
+                }
+                """.trimIndent()
+            )
+            file(
+                "app/src/main/kotlin/Main.kt",
+                """
+                package app
+                
+                import sample.Address
+                import sample.Company
+                
+                fun company(): Company = Company {
+                    headquarters = Address {
+                        city = "Berlin"
+                        name = "oops"
+                    }
+                }
+                """.trimIndent()
+            )
+        }
+
+        // when
+        val result = project.buildAndFail(":app:compileKotlin")
+
+        // then
+        assert(
+            "'var name: String?' cannot be called in this context with an implicit receiver"
+                in result.output
+        )
+    }
+
+    @Test
+    fun `should explain a multiplatform project whose only target is Android`() {
+        // given
+        // KSP has no single task for an Android target to hand the processor to, so the
+        // builders of commonMain would silently never exist
+        val project = ConsumerProject(
+            buildScript = """
+                plugins {
+                    kotlin("multiplatform") version "$KOTLIN_VERSION"
+                    id("com.android.kotlin.multiplatform.library") version "$ANDROID_PLUGIN_VERSION"
+                    $ksp
+                    $plugin
+                }
+                kotlin {
+                    androidLibrary {
+                        namespace = "sample"
+                        compileSdk = 36
+                    }
+                }
+            """.trimIndent()
+        ).apply {
+            // a daemon of its own: the Android plugin does not fit into the metaspace of the
+            // one the other tests share, which then takes them all down with it
+            file("gradle.properties", "org.gradle.jvmargs=-XX:MaxMetaspaceSize=1g")
+            file("src/commonMain/kotlin/Person.kt", PERSON)
+        }
+
+        // when
+        val result = project.buildAndFail("help")
+
+        // then
+        assert(
+            "does not support a multiplatform project whose only target is Android, which " +
+                "project ':' is" in result.output
+        )
+    }
+
+    @Test
     fun `should require the KSP plugin`() {
         // given
         val project = jvmProject(plugins = "")
@@ -174,9 +416,9 @@ class DataApiGradlePluginTest {
 
 private const val PERSON = """
     package sample
-
+    
     import com.xemantic.kotlin.data.api.DataApi
-
+    
     /**
      * A person.
      *
@@ -188,8 +430,17 @@ private const val PERSON = """
 
 private const val MAIN = """
     package sample
-
+    
     public fun main() {
         println(Person { name = "Alice" }.copy { age = 42 })
     }
+""".trimIndent()
+
+private const val LOCAL = """
+    package sample
+    
+    import com.xemantic.kotlin.data.api.DataApi
+    
+    @DataApi
+    public class Local(public val path: String)
 """.trimIndent()

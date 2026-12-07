@@ -16,6 +16,8 @@
 
 package com.xemantic.kotlin.data.api.compiler.fir
 
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.analysis.extensions.FirAdditionalCheckersExtension
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 
 /**
@@ -25,12 +27,17 @@ import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
  * which nothing generated for — or the other way round — buries the one diagnostic the user is
  * meant to read under whatever follows from the half that did run.
  */
-class DataApiFirExtensionRegistrar : FirExtensionRegistrar() {
+class DataApiFirExtensionRegistrar(
+    private val requireBuilder: Boolean = true
+) : FirExtensionRegistrar() {
 
     override fun ExtensionRegistrarContext.configurePlugin() {
         +::DataApiStatusTransformer
         +::DataApiMembersGenerator
-        +::DataApiCheckersExtension
+        val checkers: (FirSession) -> FirAdditionalCheckersExtension = {
+            DataApiCheckersExtension(it, requireBuilder)
+        }
+        +checkers
         registerDiagnosticContainers(DataApiErrors)
     }
 

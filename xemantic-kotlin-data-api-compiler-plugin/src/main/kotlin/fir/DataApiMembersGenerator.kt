@@ -50,11 +50,7 @@ class DataApiMembersGenerator(
 ) : FirDeclarationGenerationExtension(session) {
 
     private companion object {
-        val EQUALS_NAME: Name = Name.identifier("equals")
-        val HASHCODE_NAME: Name = Name.identifier("hashCode")
-        val TO_STRING_NAME: Name = Name.identifier("toString")
         val OTHER_NAME: Name = Name.identifier("other")
-        val DATA_MEMBER_NAMES: Set<Name> = setOf(EQUALS_NAME, HASHCODE_NAME, TO_STRING_NAME)
         val PREDICATE: DeclarationPredicate =
             DeclarationPredicate.create { annotated(DATA_API_ANNOTATION_FQ_NAME) }
     }
@@ -73,35 +69,8 @@ class DataApiMembersGenerator(
         context: MemberGenerationContext
     ): Set<Name> =
         if (isDataApiClass(classSymbol)) {
-            DATA_MEMBER_NAMES - userDeclaredDataMemberNames(classSymbol)
+            generatedDataMemberNames(classSymbol)
         } else emptySet()
-
-    /**
-     * The `equals`/`hashCode`/`toString` names already declared by the user on [classSymbol], which
-     * the plugin must leave untouched instead of generating a clashing member (as the Kotlin
-     * compiler does for `data` classes).
-     *
-     * Recognised by the `override` modifier rather than by the parameter type: overriding is the
-     * only way to declare the `equals(Any?)`/`hashCode()`/`toString()` that these generated members
-     * would clash with, while an unrelated overload such as `fun equals(other: Money): Boolean` —
-     * which does *not* override `Any.equals`, and would leave the class with identity equality if it
-     * were mistaken for one — cannot carry it. Reading the modifier also keeps this free of any type
-     * access, which the phase this can be called from — as early as supertype resolution — does not
-     * allow; matching the parameter type by name instead would miss a type alias for `Any?` and would
-     * falsely match an unrelated user type called `Any`.
-     */
-    @OptIn(DirectDeclarationsAccess::class)
-    private fun userDeclaredDataMemberNames(classSymbol: FirClassSymbol<*>): Set<Name> =
-        classSymbol.declarationSymbols
-            .filterIsInstance<FirNamedFunctionSymbol>()
-            .filterTo(mutableSetOf()) { function ->
-                function.rawStatus.isOverride && when (function.name) {
-                    EQUALS_NAME -> function.valueParameterSymbols.size == 1
-                    HASHCODE_NAME, TO_STRING_NAME -> function.valueParameterSymbols.isEmpty()
-                    else -> false
-                }
-            }
-            .mapTo(mutableSetOf()) { it.name }
 
     override fun generateFunctions(
         callableId: CallableId,
@@ -154,3 +123,42 @@ class DataApiMembersGenerator(
     }
 
 }
+
+internal val EQUALS_NAME: Name = Name.identifier("equals")
+internal val HASHCODE_NAME: Name = Name.identifier("hashCode")
+internal val TO_STRING_NAME: Name = Name.identifier("toString")
+private val DATA_MEMBER_NAMES: Set<Name> = setOf(EQUALS_NAME, HASHCODE_NAME, TO_STRING_NAME)
+
+/**
+ * The names among `equals`/`hashCode`/`toString` the plugin generates for [classSymbol]: all
+ * three, less those the class declares itself.
+ */
+internal fun generatedDataMemberNames(classSymbol: FirClassSymbol<*>): Set<Name> =
+    DATA_MEMBER_NAMES - userDeclaredDataMemberNames(classSymbol)
+
+/**
+ * The `equals`/`hashCode`/`toString` names already declared by the user on [classSymbol], which
+ * the plugin must leave untouched instead of generating a clashing member (as the Kotlin
+ * compiler does for `data` classes).
+ *
+ * Recognised by the `override` modifier rather than by the parameter type: overriding is the
+ * only way to declare the `equals(Any?)`/`hashCode()`/`toString()` that these generated members
+ * would clash with, while an unrelated overload such as `fun equals(other: Money): Boolean` —
+ * which does *not* override `Any.equals`, and would leave the class with identity equality if it
+ * were mistaken for one — cannot carry it. Reading the modifier also keeps this free of any type
+ * access, which the phase this can be called from — as early as supertype resolution — does not
+ * allow; matching the parameter type by name instead would miss a type alias for `Any?` and would
+ * falsely match an unrelated user type called `Any`.
+ */
+@OptIn(DirectDeclarationsAccess::class)
+private fun userDeclaredDataMemberNames(classSymbol: FirClassSymbol<*>): Set<Name> =
+    classSymbol.declarationSymbols
+        .filterIsInstance<FirNamedFunctionSymbol>()
+        .filterTo(mutableSetOf()) { function ->
+            function.rawStatus.isOverride && when (function.name) {
+                EQUALS_NAME -> function.valueParameterSymbols.size == 1
+                HASHCODE_NAME, TO_STRING_NAME -> function.valueParameterSymbols.isEmpty()
+                else -> false
+            }
+        }
+        .mapTo(mutableSetOf()) { it.name }

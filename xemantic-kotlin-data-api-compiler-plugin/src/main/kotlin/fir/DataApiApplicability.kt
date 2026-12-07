@@ -95,6 +95,16 @@ internal fun FirClassSymbol<*>.dataApiViolation(session: FirSession): String? {
         ?: return "'@DataApi' requires a primary constructor, " +
             "which '${classId.shortClassName}' does not declare"
 
+    // the generated `build()` is the one caller of this constructor, from a file of its own: a
+    // private one is out of its reach, and the JVM backend crashes trying to synthesize the
+    // accessor across files instead of saying so. A protected one is not: the builder is a
+    // class of the same package, which is as far as the JVM's `protected` reaches
+    if (constructor.rawStatus.visibility == Visibilities.Private) {
+        return "'@DataApi' requires a primary constructor its generated builder can call, " +
+            "but the one of '${classId.shortClassName}' is declared 'private' — " +
+            "drop the modifier, the constructor is made 'internal' anyway"
+    }
+
     val propertyVisibilities = declarationSymbols
         .filterIsInstance<FirPropertySymbol>()
         .associate { it.name to it.rawStatus.visibility }

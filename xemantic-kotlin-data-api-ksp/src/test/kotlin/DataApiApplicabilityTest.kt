@@ -99,6 +99,60 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should name an enum class the way its source spells it`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            enum class Color { RED }
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error ==
+                "'@DataApi' is applicable only to a class, but 'Color' is declared as 'enum class'"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a private primary constructor`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Person private constructor(val name: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' requires a primary constructor its generated " +
+                "builder can call, but the one of 'Person' is declared 'private' — drop the " +
+                "modifier, the constructor is made 'internal' anyway"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should accept a protected primary constructor`() {
+        // given: the builder is a class of the same package, which is as far as the JVM's
+        // `protected` reaches
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Token protected constructor(val value: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.errors.isEmpty())
+        assert("TokenBuilder.kt" in processing.generated)
+    }
+
+    @Test
     fun `should reject a nested class whose enclosing class declares no companion object`() {
         // when
         val processing = process(
@@ -135,6 +189,33 @@ class DataApiApplicabilityTest {
         assert(
             processing.error == "'@DataApi' is not applicable to a 'private' class — its " +
                 "builder is generated into a file of its own, which could not refer to it"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a class behind an opt-in marker its builder cannot name`() {
+        // when
+        val processing = process(
+            """
+            class Outer {
+                @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+                private annotation class Hidden
+            
+                @Hidden
+                @DataApi
+                class Inner(val value: String)
+            
+                companion object
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' is not applicable to a class requiring an opt-in " +
+                "to 'Hidden', which is out of reach — its builder is generated into a file " +
+                "of its own, which could not refer to the marker"
         )
         assert(processing.generated.isEmpty())
     }

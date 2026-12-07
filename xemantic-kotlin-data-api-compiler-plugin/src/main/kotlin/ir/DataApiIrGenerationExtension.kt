@@ -88,6 +88,7 @@ import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.parentAsClass
 import org.jetbrains.kotlin.ir.util.primaryConstructor
 import org.jetbrains.kotlin.ir.util.properties
+import org.jetbrains.kotlin.ir.util.remapTypes
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.name.CallableId
@@ -586,8 +587,12 @@ private class DataApiIrVisitor(
                         type,
                         assignedFlag(parameter),
                         asDeclared(parameter, builderValue(parameter)),
+                        // copied with the copier's own type remapper, which is what points
+                        // the types inside a class the default declares at the copy of that
+                        // class; the type parameters are remapped once that is done
                         default.expression
-                            .deepCopyWithSymbols(function) { toBuilder }
+                            .deepCopyWithSymbols(function)
+                            .also { it.remapTypes(toBuilder) }
                             .bindToResolved(resolved)
                     )
                 }
