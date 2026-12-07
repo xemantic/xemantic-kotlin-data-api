@@ -1001,6 +1001,54 @@ class DataApiProcessorTest {
     }
 
     @Test
+    fun `should leave out an opt-in to a marker the generated file cannot name`() {
+        // given: a file opting into a marker private to it, for the sake of something other
+        // than the annotated class
+        // when
+        val processing = process(
+            fileAnnotations = "@file:OptIn(Unstable::class)\n\n",
+            code = """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            private annotation class Unstable
+            
+            @Unstable
+            private fun probe() = 1
+            
+            private val probed = probe()
+            
+            @DataApi
+            class Person(val name: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert("Unstable" !in processing.file)
+    }
+
+    @Test
+    fun `should carry a marker of the primary constructor onto everything it generates`() {
+        // given: constructing the class needs the opt-in, which is all a builder is for
+        // when
+        val processing = process(
+            """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class Experimental
+            
+            @Experimental
+            class Id(val value: String)
+            
+            @DataApi
+            class Person @Experimental constructor(val id: Id)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert(processing.file.lines().count { it == "@Experimental" } == 3)
+    }
+
+    @Test
     fun `should opt into a marker of the class where the marker itself cannot be repeated`() {
         // given: a marker applicable to a class alone, which the factory and `copy` — functions
         // — cannot be annotated with

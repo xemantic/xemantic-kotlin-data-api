@@ -177,6 +177,33 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should reject a class behind an opt-in marker its builder cannot name`() {
+        // when
+        val processing = process(
+            """
+            class Outer {
+                @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+                private annotation class Hidden
+            
+                @Hidden
+                @DataApi
+                class Inner(val value: String)
+            
+                companion object
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' is not applicable to a class requiring an opt-in " +
+                "to 'Hidden', which is out of reach — its builder is generated into a file " +
+                "of its own, which could not refer to the marker"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
     fun `should reject a local class`() {
         // when
         val processing = process(

@@ -23,7 +23,6 @@ import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
-import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSType
@@ -214,6 +213,10 @@ internal class DataApiClass(
      *
      * A generated file refers to everything the class refers to, a property type behind an
      * opt-in marker included, and its author cannot edit it to opt in.
+     *
+     * A marker another file cannot name is left out: it guards nothing a builder could refer
+     * to, and a file opting into it for the sake of its other declarations would otherwise
+     * have every builder it generates fail to compile.
      */
     private val optedInto: List<KSDeclaration> = run {
         val constructor = declaration.primaryConstructor
@@ -223,20 +226,20 @@ internal class DataApiClass(
             addAll(constructor?.parameters.orEmpty())
         }
         annotated
+            .asSequence()
             .flatMap { it.annotations }
             .filter { it.isAnnotation("kotlin.OptIn") }
             .flatMap { it.arguments.flatMap { argument -> argument.value.asTypes() } }
             .map { it.declaration }
+            .filterNot { it.isOutOfReach() }
+            .toList()
     }
 
     /**
-     * The opt-in markers the class, or a class it is nested in, is annotated with: a builder of
-     * an experimental class is as experimental as the class.
+     * The opt-in markers the class, a class it is nested in, or its primary constructor is
+     * annotated with: a builder of an experimental class is as experimental as the class.
      */
-    private val markers: List<KSDeclaration> = declaration.enclosingChain()
-        .flatMap { it.annotations }
-        .map { it.annotationType.resolve().declaration }
-        .filter { marker -> marker.annotations.any { it.isAnnotation("kotlin.RequiresOptIn") } }
+    private val markers: List<KSDeclaration> = declaration.optInMarkers()
 
     /** The opt-ins of the builder class, one annotation per line, or empty — see [optIns]. */
     val classOptIns: String = optIns(target = "CLASS")
@@ -319,10 +322,6 @@ internal class DataApiClass(
         if (isEmpty()) "" else joinToString(prefix = "<", postfix = ">", transform = transform)
 
 }
-
-private fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean =
-    shortName.asString() == qualifiedName.substringAfterLast('.') &&
-        annotationType.resolve().declaration.qualifiedName?.asString() == qualifiedName
 
 /**
  * Whether this annotation class can annotate a declaration of the given [target], an

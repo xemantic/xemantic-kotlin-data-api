@@ -19,7 +19,9 @@ package com.xemantic.kotlin.data.api.ksp
 import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.isLocal
 import com.google.devtools.ksp.symbol.ClassKind
+import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.Modifier
 import com.google.devtools.ksp.symbol.Variance
 import com.google.devtools.ksp.symbol.Visibility
@@ -76,6 +78,13 @@ internal fun KSClassDeclaration.dataApiViolation(
         else "a class nested in the '$visibility' '${it.simpleName.asString()}'"
         return "'@DataApi' is not applicable to $subject — its builder is generated into a " +
             "file of its own, which could not refer to it"
+    }
+    // everything generated for a class behind an opt-in marker has to name the marker, to
+    // repeat it or to opt into it
+    optInMarkers().firstOrNull { it.isOutOfReach() }?.let {
+        return "'@DataApi' is not applicable to a class requiring an opt-in to " +
+            "'${it.simpleName.asString()}', which is out of reach — its builder is generated " +
+            "into a file of its own, which could not refer to the marker"
     }
     factoryHostViolation()?.let { return it }
     // the builder is a sibling of the class rather than nested in it, so its name is taken from
@@ -143,6 +152,30 @@ internal val ASSIGNABLE_VISIBILITIES = setOf(Visibility.PUBLIC, Visibility.INTER
 /** This class preceded by every class it is nested in, innermost first. */
 internal fun KSClassDeclaration.enclosingChain(): List<KSClassDeclaration> =
     generateSequence(this) { it.parentDeclaration as? KSClassDeclaration }.toList()
+
+/**
+ * The opt-in markers this class requires of whatever refers to it or constructs it: the ones the
+ * class, a class it is nested in, or its primary constructor is annotated with.
+ */
+internal fun KSClassDeclaration.optInMarkers(): List<KSDeclaration> =
+    (enclosingChain() + listOfNotNull(primaryConstructor))
+        .flatMap { it.annotations }
+        .map { it.annotationType.resolve().declaration }
+        .filter { marker -> marker.annotations.any { it.isAnnotation("kotlin.RequiresOptIn") } }
+        .distinct()
+
+/**
+ * Whether a file other than the one declaring this cannot name it: a `private`, `protected` or
+ * local declaration, or one nested in such a declaration.
+ */
+internal fun KSDeclaration.isOutOfReach(): Boolean =
+    generateSequence(this) { it.parentDeclaration }.any {
+        it.getVisibility() in setOf(Visibility.PRIVATE, Visibility.PROTECTED, Visibility.LOCAL)
+    }
+
+internal fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean =
+    shortName.asString() == qualifiedName.substringAfterLast('.') &&
+        annotationType.resolve().declaration.qualifiedName?.asString() == qualifiedName
 
 /** The name of this class within its package, `Outer.Inner` for a nested one. */
 internal val KSClassDeclaration.relativeName: String

@@ -99,19 +99,22 @@ class DataApiCrossFileTest {
     @Test
     fun `should evaluate a default naming a class with a private companion from the builder's file`() {
         // given: the class is named only to qualify what it nests, and its companion's
-        // instance, which a private companion keeps out of reach, is never read
+        // instance, which a private companion keeps out of reach, is never read — not by a
+        // class literal either, nor by the constructor of a class nested in the companion
         val config = SourceFile.kotlin(
             "Engine.kt",
             """
             package sample
-
+            
             import com.xemantic.kotlin.data.api.DataApi
-
+            
             @DataApi
             class Engine(
                 val mode: Engine.Mode = Engine.Mode.FAST,
                 val limits: Engine.Limits = Engine.Limits(),
-                val retries: Int = Engine.Defaults.retries
+                val retries: Int = Engine.Defaults.retries,
+                val kind: String = Companion::class.java.simpleName,
+                val spare: Int = Companion.Spare().count
             ) {
                 enum class Mode { FAST, SAFE }
                 class Limits(val max: Int = 40)
@@ -120,6 +123,7 @@ class DataApiCrossFileTest {
                 }
                 private companion object {
                     const val UNUSED = 1
+                    class Spare(val count: Int = 100)
                 }
             }
             """.trimIndent()
@@ -128,21 +132,23 @@ class DataApiCrossFileTest {
             "EngineBuilder.kt",
             """
             package sample
-
+            
             import com.xemantic.kotlin.data.api.DataApiBuilder
             import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
-
+            
             @DataApiBuilder
             class EngineBuilder {
                 var mode: Engine.Mode? = null
                 var limits: Engine.Limits? = null
                 var retries: Int? = null
+                var kind: String? = null
+                var spare: Int? = null
                 internal fun build(): Engine = generatedByCompilerPlugin()
             }
-
+            
             object Runner {
                 @JvmStatic fun sum(): Int = EngineBuilder().build().run {
-                    mode.ordinal + limits.max + retries
+                    mode.ordinal + limits.max + retries + spare + kind.length
                 }
             }
             """.trimIndent()
@@ -158,7 +164,7 @@ class DataApiCrossFileTest {
         // then
         assert(result.exitCode == KotlinCompilation.ExitCode.OK)
         val sum = result.classLoader.loadClass("sample.Runner").getMethod("sum").invoke(null)
-        assert(sum == 42)
+        assert(sum == 151)
     }
 
     @Test
@@ -169,16 +175,16 @@ class DataApiCrossFileTest {
             "Leaf.kt",
             """
             package sample
-
+            
             import com.xemantic.kotlin.data.api.DataApi
-
+            
             open class Base {
                 companion object {
                     @JvmStatic protected fun defaultA(): Int = 3
                     @JvmStatic protected fun defaultB(): Int = 4
                 }
             }
-
+            
             @DataApi
             class Leaf(
                 val a: Int = defaultA(),
@@ -190,17 +196,17 @@ class DataApiCrossFileTest {
             "LeafBuilder.kt",
             """
             package sample
-
+            
             import com.xemantic.kotlin.data.api.DataApiBuilder
             import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
-
+            
             @DataApiBuilder
             class LeafBuilder {
                 var a: Int? = null
                 var b: Int? = null
                 internal fun build(): Leaf = generatedByCompilerPlugin()
             }
-
+            
             object Runner {
                 @JvmStatic fun sum(): Int = LeafBuilder().build().run { a + b }
             }
@@ -276,24 +282,38 @@ class DataApiCrossFileTest {
 
     @Test
     fun `should evaluate a default declaring a subclass of a protected API from the builder's file`() {
-        // given: the anonymous object calls a protected constructor as its supertype's, and a
-        // protected member it inherits, and goes on doing both wherever it is copied to
+        // given: the anonymous object calls a protected constructor as its supertype's, and
+        // the protected members it inherits — from a lambda as well, a class of its own — and
+        // goes on doing so wherever it is copied to, the package of the supertype being
+        // another one
+        val task = SourceFile.kotlin(
+            "other/Task.kt",
+            """
+            package other
+            
+            abstract class Task protected constructor() {
+                protected val base: Int = 1
+                protected open fun weight(): Int = 7
+                abstract fun cost(): Int
+            }
+            """.trimIndent()
+        )
         val config = SourceFile.kotlin(
             "Job.kt",
             """
             package sample
             
             import com.xemantic.kotlin.data.api.DataApi
-            
-            abstract class Task protected constructor() {
-                protected fun weight(): Int = 7
-                abstract fun cost(): Int
-            }
+            import other.Task
             
             @DataApi
             class Job(
                 val task: Task = object : Task() {
-                    override fun cost(): Int = listOf(1, 2).sumOf { it * weight() }
+                    override fun weight(): Int = 2 * super.weight()
+                    override fun cost(): Int {
+                        val inherited: () -> Int = { super.weight() + base }
+                        return listOf(1, 2).sumOf { it * weight() } + inherited()
+                    }
                 }
             )
             """.trimIndent()
@@ -305,6 +325,7 @@ class DataApiCrossFileTest {
             
             import com.xemantic.kotlin.data.api.DataApiBuilder
             import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            import other.Task
             
             @DataApiBuilder
             class JobBuilder {
@@ -320,7 +341,7 @@ class DataApiCrossFileTest {
 
         // when
         val result = KotlinCompilation().apply {
-            sources = listOf(config, builder)
+            sources = listOf(task, config, builder)
             compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
             inheritClassPath = true
         }.compile()
@@ -328,7 +349,7 @@ class DataApiCrossFileTest {
         // then
         assert(result.exitCode == KotlinCompilation.ExitCode.OK)
         val cost = result.classLoader.loadClass("sample.Runner").getMethod("cost").invoke(null)
-        assert(cost == 21)
+        assert(cost == 50)
     }
 
     @Test

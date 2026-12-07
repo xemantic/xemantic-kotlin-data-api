@@ -30,7 +30,9 @@ import org.jetbrains.kotlin.fir.containingClassLookupTag
 import org.jetbrains.kotlin.fir.declarations.FirClass
 import org.jetbrains.kotlin.fir.declarations.hasAnnotation
 import org.jetbrains.kotlin.fir.declarations.utils.isCompanion
+import org.jetbrains.kotlin.fir.expressions.FirCallableReferenceAccess
 import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirGetClassCall
 import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
 import org.jetbrains.kotlin.fir.expressions.FirThisReceiverExpression
 import org.jetbrains.kotlin.fir.resolve.isSubclassOf
@@ -226,11 +228,23 @@ private class InaccessibleReferenceFinder(
                 }
             }
         }
-        if (element is FirVariableAssignment) {
-            val property = element.unwrapLValue()
-                ?.calleeReference
-                ?.toResolvedCallableSymbol() as? FirPropertySymbol
-            // a property within reach may still keep its setter out of it
+        // the name a longer one begins with: `Config` in `Config.Mode`, or in `Config.Companion`
+        if (element is FirResolvedQualifier) {
+            element.explicitParent?.let { nominalReceivers += it }
+        }
+        // a class literal names the class, and reads no instance of it
+        if (element is FirGetClassCall) {
+            (element.argument as? FirResolvedQualifier)?.let { nominalReceivers += it }
+        }
+        // a property within reach may still keep its setter out of it — and a reference to the
+        // property, which is a mutable one where the property is declared, calls the setter
+        // just as an assignment does
+        if (element is FirVariableAssignment || element is FirCallableReferenceAccess) {
+            val reference = when (element) {
+                is FirVariableAssignment -> element.unwrapLValue()?.calleeReference
+                else -> (element as FirCallableReferenceAccess).calleeReference
+            }
+            val property = reference?.toResolvedCallableSymbol() as? FirPropertySymbol
             val setter = property?.setterSymbol?.visibility
             if (setter != null && property.isInaccessible(setter)) {
                 found = property.inaccessibleReference(setter, setter = true)
@@ -266,7 +280,8 @@ private class InaccessibleReferenceFinder(
      *
      * One is a qualifier that only names what follows it: `Config` in `Config.Mode.FAST` or in
      * `Config.Nested()` is typed as the companion object of a class that has one, and still
-     * stands for nothing but the class. The other is the companion a `@JvmField` is declared
+     * stands for nothing but the class — as does the companion itself in front of a class
+     * nested in it. The other is the companion a `@JvmField` is declared
      * in — such a property is a static field of the class the companion belongs to, read
      * without the companion's instance. That is true of a companion alone: any other receiver
      * of a `@JvmField` is an instance like the next one, and is visited as such.
@@ -335,7 +350,8 @@ private class InaccessibleReferenceFinder(
 
     /**
      * Whether this expression is the instance of a `private` companion object, named or implied
-     * as a receiver — reporting it when it is.
+     * as a receiver — reporting it when it is. Named in any way: by the class it belongs to, as
+     * `Companion`, or by a name of its own.
      *
      * The members of such a companion may well be public, and still none of them is within
      * reach: the instance is held in a private static field of the class the companion belongs
@@ -346,7 +362,6 @@ private class InaccessibleReferenceFinder(
     private fun FirExpression.isPrivateCompanion(): Boolean {
         if (this !is FirResolvedQualifier && this !is FirThisReceiverExpression) return false
         if (this in nominalReceivers) return false
-        if (this is FirResolvedQualifier && !resolvedToCompanionObject) return false
         val companion = resolvedType.toRegularClassSymbol(session) ?: return false
         if (!companion.isCompanion || companion.isLocal) return false
         if (companion.visibility != Visibilities.Private) return false

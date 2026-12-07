@@ -351,6 +351,44 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a default value naming a private companion itself`() {
+        // given: the companion's instance is read whether the class stands in for it or it
+        // is spelled out, by the name every companion has or by one of its own
+        // when
+        val result = compile(
+            """
+            @DataApi class Config(val timeout: Int = Config.Companion.DEFAULT) {
+                private companion object {
+                    val DEFAULT = 30
+                }
+            }
+            
+            @DataApi class Pool(val size: Int = Defaults.SIZE) {
+                private companion object Defaults {
+                    val SIZE = 4
+                }
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                errors == listOf(
+                    "'@DataApi' does not support a default value referring to a 'private' " +
+                        "declaration, but the default of 'timeout' refers to the companion " +
+                        "object of 'Config' — the builder evaluates the default from a file " +
+                        "of its own; make the companion object of 'Config' internal",
+                    "'@DataApi' does not support a default value referring to a 'private' " +
+                        "declaration, but the default of 'size' refers to the companion " +
+                        "object of 'Pool' — the builder evaluates the default from a file " +
+                        "of its own; make the companion object of 'Pool' internal"
+                )
+            )
+        }
+    }
+
+    @Test
     fun `should reject a default value reading a JvmField through a private receiver`() {
         // given: a `@JvmField` needs no accessor, and the instance it is read from is still
         // one the builder has to get hold of
@@ -360,9 +398,9 @@ class DataApiDiagnosticsTest {
             class Box {
                 @JvmField val value = 1
             }
-
+            
             private fun box() = Box()
-
+            
             @DataApi class Config(val size: Int = box().value)
             """.trimIndent()
         )
@@ -405,6 +443,35 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a default value referring to a property with a private setter`() {
+        // given: where the property is declared the reference is a mutable one, and the
+        // class it compiles into calls the setter
+        // when
+        val result = compile(
+            """
+            import kotlin.reflect.KProperty0
+            
+            @DataApi class Ticket(val next: KProperty0<Int> = ::counter) {
+                companion object {
+                    var counter = 0
+                        private set
+                }
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'next' refers to the setter of " +
+                    "'counter' — the builder evaluates the default from a file of its own; " +
+                    "make the setter of 'counter' internal"
+            )
+        }
+    }
+
+    @Test
     fun `should reject a default value calling a protected member of a class of another package`() {
         // given: of `protected` the builder, no subclass, has the package half alone
         // when
@@ -415,7 +482,7 @@ class DataApiDiagnosticsTest {
                     "base/KotlinBase.kt",
                     """
                     package base
-
+                    
                     open class KotlinBase {
                         companion object {
                             @JvmStatic protected fun defaultA(): Int = 1

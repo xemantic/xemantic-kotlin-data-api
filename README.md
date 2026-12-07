@@ -395,7 +395,8 @@ In particular the class must not be:
 * a class with a non-public primary-constructor property that has no default value, which nothing could ever assign,
 * a class nested in a class that declares no `companion object` of its own,
 * a class with a `private` or `protected` primary constructor, which the builder — a file of its own — could not call,
-* a class with a default value referring to a `private` or `protected` declaration, or to any member of a `private companion object`, since the builder evaluates defaults from its own file — make the declaration `internal`; a `private const val` is fine, being inlined, and so is a member of an anonymous object the default declares itself, or a `protected` member that object inherits,
+* a class annotated with a `private` or `protected` opt-in marker — itself, a class it is nested in, or its primary constructor — which the builder could not name,
+* a class with a default value referring to a `private` or `protected` declaration, or to any member of a `private companion object`, or to a property with a `private` setter by assignment or by reference, since the builder evaluates defaults from its own file — make the declaration `internal`; a `private const val` is fine, being inlined, and so is a member of an anonymous object the default declares itself, or a `protected` member that object inherits,
 * a class inheriting an `equals`, `hashCode` or `toString` that a superclass declares `final`.
 
 In a multiplatform project a `@DataApi` class has to live in `commonMain`: the builders are generated in a single pass over the common code, and a class declared in another source set is reported as having none.
@@ -411,7 +412,8 @@ tasks.matching { it.name.startsWith("runKtlint") }.configureEach {
 ```
 
 An `@OptIn` on the class, on a class it is nested in, on its file, or on its primary constructor or one of the parameters, is repeated on everything generated for it, so a property type that needs an opt-in does not break a generated file.
-An opt-in marker the class or an enclosing class is annotated with is repeated as well, wherever its `@Target` allows it; a generated declaration it cannot annotate, or a marker taking arguments, gets an `@OptIn` of the marker instead.
+An `@OptIn` of a marker the generated file could not name, a `private` one, is left out.
+An opt-in marker the class, an enclosing class or the primary constructor is annotated with is repeated as well, wherever its `@Target` allows it; a generated declaration it cannot annotate, or a marker taking arguments, gets an `@OptIn` of the marker instead.
 
 ## Documentation
 
