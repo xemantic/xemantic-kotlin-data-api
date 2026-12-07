@@ -384,6 +384,102 @@ sealed class Payload {
 }
 ```
 
+### Additional properties
+
+An API grows, and a client compiled against last month's schema still has to read this month's responses — and, when it relays them, write them back without dropping what it did not understand.
+The optional `xemantic-kotlin-data-api-json` module gives a class a bag for that: every property of a JSON object the class does not declare is collected into a map, and the entries of the map are written back as properties of the object itself.
+
+It is a dependency of its own, and brings [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization)'s JSON along:
+
+```kotlin
+dependencies {
+    implementation("com.xemantic.kotlin:xemantic-kotlin-data-api-json:0.5.0")
+}
+```
+
+Declare the bag as a property with a default, and wrap the serializer the compiler generates in an `AdditionalPropertiesSerializer`:
+
+```kotlin
+@file:OptIn(ExperimentalSerializationApi::class) // for @KeepGeneratedSerializer
+
+@Serializable(with = MessageSerializer::class)
+@KeepGeneratedSerializer
+@DataApi
+class Message(
+    val id: String,
+    val text: String,
+    val additionalProperties: Map<String, JsonElement?>? = null
+)
+
+object MessageSerializer : AdditionalPropertiesSerializer<Message>(Message.generatedSerializer())
+```
+
+`@KeepGeneratedSerializer` is what keeps `generatedSerializer()` available on a class that names a serializer of its own, and the `object` is the one line of boilerplate per class.
+Nothing else changes, and no `ignoreUnknownKeys` is needed:
+
+```kotlin
+val message = Json.decodeFromString<Message>(
+    """{"id":"msg_1","text":"Hello","priority":"high"}"""
+)
+message.additionalProperties            // {priority="high"}
+Json.encodeToString(message)            // {"id":"msg_1","text":"Hello","priority":"high"}
+
+val urgent = Message {
+    id = "msg_2"
+    text = "Hi"
+    additionalProperties = mapOf("priority" to JsonPrimitive("high"))
+}
+Json.encodeToString(urgent)             // {"id":"msg_2","text":"Hi","priority":"high"}
+```
+
+To `@DataApi` the bag is a property like any other: it takes part in `equals`, `hashCode` and `toString`, and `copy` carries it over.
+It is `null` when the object held nothing but declared properties, and a `null` *inside* it is a property the object held as `null`.
+
+The bag does not have to be called `additionalProperties`; pass the serial name of the property that holds it:
+
+```kotlin
+object EnvelopeSerializer : AdditionalPropertiesSerializer<Envelope>(
+    serializer = Envelope.generatedSerializer(),
+    property = "extras"
+)
+```
+
+What counts as declared is decided the way the format decides it: by `@SerialName`, by the alternatives of `@JsonNames`, and through the `namingStrategy` of the `Json` instance.
+Encoding fails with a `SerializationException` when an entry of the bag is named like a declared property, instead of writing the same key twice.
+
+#### In a sealed hierarchy
+
+A leaf of a polymorphic hierarchy takes the same two annotations and the same `object`; the sealed base needs nothing, and a leaf without a bag can sit next to one with it:
+
+```kotlin
+@Serializable
+sealed class Content
+
+@Serializable(with = TextContentSerializer::class)
+@KeepGeneratedSerializer
+@SerialName("text")
+@DataApi
+class TextContent(
+    val text: String,
+    val additionalProperties: Map<String, JsonElement?>? = null
+) : Content()
+
+object TextContentSerializer : AdditionalPropertiesSerializer<TextContent>(
+    TextContent.generatedSerializer()
+)
+
+val content = Json.decodeFromString<Content>(
+    """{"type":"text","text":"Hello","citations":[]}"""
+)
+(content as TextContent).additionalProperties  // {citations=[]} — and no "type"
+```
+
+The class discriminator is not an additional property.
+A property named like the discriminator — `type`, or whatever `@JsonClassDiscriminator` on the base or `classDiscriminator` of the `Json` instance says — is left out of the bag when it holds the serial name of the class.
+That applies to a leaf decoded on its own too, as `Json.decodeFromString<TextContent>(…)`, where there is nothing polymorphic to consume the discriminator: such a leaf is the one case in which a decoded object is not written back whole, the discriminator being written only when the leaf is encoded as its base.
+
+The serializer works with JSON only, and says so when handed another format.
+
 ## Applicable class shapes
 
 `@DataApi` applies to a **final class** with a **primary constructor** whose every parameter declares a `val`/`var` property.
@@ -465,6 +561,7 @@ The two are compared in [docs/comparison-with-poko.md](docs/comparison-with-poko
 | module                                     | purpose                                                                                  |
 |--------------------------------------------|------------------------------------------------------------------------------------------|
 | `xemantic-kotlin-data-api-annotations`     | the multiplatform `@DataApi` / `@DataApiDsl` / `@DataApiBuilder` annotations — the only artifact on the consumer's compile classpath |
+| `xemantic-kotlin-data-api-json`            | the optional, multiplatform `AdditionalPropertiesSerializer`, keeping the properties of a JSON object its class does not declare |
 | `xemantic-kotlin-data-api-ksp`             | the symbol processor writing the builder DSL as documented source                        |
 | `xemantic-kotlin-data-api-compiler-plugin` | the K2 compiler plugin: lowers constructors and declares the data members in FIR, writes their bodies and completes the builders in IR |
 | `xemantic-kotlin-data-api-gradle-plugin`   | wires the annotations, the symbol processor and the compiler plugin into a consumer project |
