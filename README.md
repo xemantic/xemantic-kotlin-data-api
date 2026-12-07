@@ -396,11 +396,12 @@ In particular the class must not be:
 * a class nested in a class that declares no `companion object` of its own,
 * a class with a `private` or `protected` primary constructor, which the builder — a file of its own — could not call,
 * a class annotated with a `private` or `protected` opt-in marker — itself, a class it is nested in, or its primary constructor — which the builder could not name,
-* a class with a default value referring to a `private` or `protected` declaration, or to any member of a `private companion object`, or to a property with a `private` setter by assignment or by reference, since the builder evaluates defaults from its own file — make the declaration `internal`; a `private const val` is fine, being inlined, and so is a member of an anonymous object the default declares itself, or a `protected` member that object inherits,
+* a class with a default value referring to a `private` or `protected` declaration, or to any member of a `private companion object`, or to a property with a `private` setter by assignment or by reference, since the builder evaluates defaults from its own file — make the declaration `internal`; a `private const val` is fine where it is read, being inlined, and so is a member of an anonymous object the default declares itself, or a `protected` member that object inherits,
 * a class inheriting an `equals`, `hashCode` or `toString` that a superclass declares `final`.
 
 In a multiplatform project a `@DataApi` class has to live in `commonMain`: the builders are generated in a single pass over the common code, and a class declared in another source set is reported as having none.
 In a JVM or Android project every source set can declare `@DataApi` classes of its own — the tests, test fixtures, another test suite.
+A multiplatform project whose only target is Android is not supported, KSP having no single pass over its common code to generate the builders in: declare another target next to it, or apply the Kotlin `android` plugin instead of `multiplatform`.
 
 In a multiplatform project with several targets the generated builders are part of `commonMain`, and every task reading that source set has to run after the one generating them.
 The plugin arranges that for the compilations, the sources jars and Dokka; a task of another plugin reading the sources — a linter, typically — fails with "uses this output of task ':kspCommonMainKotlinMetadata' without declaring an explicit or implicit dependency", and has to be told:

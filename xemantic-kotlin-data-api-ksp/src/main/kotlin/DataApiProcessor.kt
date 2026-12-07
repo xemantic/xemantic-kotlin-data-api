@@ -173,7 +173,9 @@ internal class DataApiClass(
         listOf("DataApiBuilder", "DataApiDsl", "generatedByCompilerPlugin").forEach {
             imports.nameOf(ANNOTATIONS_PACKAGE, it)
         }
-        imports.nameOf("kotlin", "Unit")
+        // the annotations included: a class called `OptIn` would otherwise take the name, and
+        // the opt-ins of the generated file resolve to it
+        listOf("Unit", "OptIn", "Suppress").forEach { imports.nameOf("kotlin", it) }
     }
 
     /**

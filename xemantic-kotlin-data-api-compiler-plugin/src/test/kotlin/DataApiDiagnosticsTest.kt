@@ -416,6 +416,71 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a default value referring to a member of a private companion`() {
+        // given: a reference is bound to the companion's instance, whatever it refers to — a
+        // constant is not inlined into it, and a `@JvmField` is not read as the static field
+        // when
+        val result = compile(
+            """
+            @DataApi class Config(val limit: () -> Int = ::LIMIT) {
+                private companion object {
+                    const val LIMIT = 7
+                }
+            }
+            
+            @DataApi class Pool(val size: () -> Int = Companion::SIZE) {
+                private companion object {
+                    @JvmField val SIZE = 4
+                }
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                errors == listOf(
+                    "'@DataApi' does not support a default value referring to a 'private' " +
+                        "declaration, but the default of 'limit' refers to the companion " +
+                        "object of 'Config' — the builder evaluates the default from a file " +
+                        "of its own; make the companion object of 'Config' internal",
+                    "'@DataApi' does not support a default value referring to a 'private' " +
+                        "declaration, but the default of 'size' refers to the companion " +
+                        "object of 'Pool' — the builder evaluates the default from a file " +
+                        "of its own; make the companion object of 'Pool' internal"
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a default value reading a constant through a private receiver`() {
+        // given: the constant is inlined, and the receiver it is read from is evaluated all
+        // the same, being more than a name
+        // when
+        val result = compile(
+            """
+            object Defaults {
+                const val SIZE = 4
+            }
+            
+            private fun defaults() = Defaults
+            
+            @DataApi class Config(val size: Int = defaults().SIZE)
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'size' refers to 'defaults' — the builder " +
+                    "evaluates the default from a file of its own; make 'defaults' internal"
+            )
+        }
+    }
+
+    @Test
     fun `should reject a default value assigning a property with a private setter`() {
         // given: the property is public and so is reading it, which leaves the setter the
         // only thing out of reach

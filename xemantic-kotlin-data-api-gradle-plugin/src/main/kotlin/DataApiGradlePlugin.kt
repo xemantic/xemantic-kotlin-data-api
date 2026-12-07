@@ -313,6 +313,19 @@ private fun Project.wireSingleTarget(processor: String) {
     val singleTarget = provider {
         targets.singleOrNull { it.platformType != KotlinPlatformType.common }?.name
     }
+    // an Android target is the one this cannot be done for: KSP runs there once per build
+    // variant, or under a task named after the source set, and never as the one task of the
+    // target the rest of this function counts on — the builders would silently not exist
+    afterEvaluate {
+        val single = targets.singleOrNull { it.platformType != KotlinPlatformType.common }
+        check(single?.platformType != KotlinPlatformType.androidJvm) {
+            "The '$DATA_API_PLUGIN_ID' plugin does not support a multiplatform project whose " +
+                "only target is Android, which project '$path' is: the builder DSL is " +
+                "generated in a single pass over 'commonMain', and KSP makes none for such " +
+                "a project — declare another target next to it, or apply the " +
+                "'$KOTLIN_ANDROID_PLUGIN_ID' plugin instead of '$KOTLIN_MPP_PLUGIN_ID'"
+        }
+    }
     fun String.capitalized() = replaceFirstChar(Char::uppercase)
     val generated = singleTarget.flatMap { target ->
         layout.buildDirectory.dir("generated/ksp/$target/${target}Main/kotlin")
@@ -331,24 +344,26 @@ private fun Project.wireSingleTarget(processor: String) {
     }.orElse(tasks.matching { false })
     sourceSets.configureEach { sourceSet ->
         if (sourceSet.name == "commonMain") {
-            sourceSet.kotlin.srcDir(
-                files(generated.map { listOf(it) }.orElse(emptyList())).builtBy(kspSingleTarget)
-            )
+            // a plain directory here as well, and not one `builtBy` the task writing it: once
+            // KSP isolates projects, that task depends on whatever builds the source sets it
+            // reads, commonMain among them, and so on itself
+            sourceSet.kotlin.srcDir(files(generated.map { listOf(it) }.orElse(emptyList())))
         } else {
-            sourceSet.kotlin.exclude { element ->
-                generated.orNull?.asFile?.let { element.file.startsWith(it) } ?: false
+            // where KSP registers what it generates depends on whether it isolates projects
+            @Suppress("OPT_IN_USAGE")
+            listOf(sourceSet.kotlin, sourceSet.generatedKotlin).forEach { sources ->
+                sources.exclude { element ->
+                    generated.orNull?.asFile?.let { element.file.startsWith(it) } ?: false
+                }
             }
         }
     }
     // the target's own compilation waits for its KSP task already; the others reading commonMain
-    // have to be told
+    // have to be told, one by one as with several targets
     tasks.withType(KotlinCompilationTask::class.java).configureEach { task ->
-        if (!task.name.startsWith("ksp")) {
-            task.dependsOn(
-                singleTarget.map { target ->
-                    tasks.matching { it.name == "kspKotlin${target.capitalized()}" }
-                }.orElse(tasks.matching { false })
-            )
-        }
+        if (!task.name.startsWith("ksp")) task.dependsOn(kspSingleTarget)
     }
+    tasks.matching {
+        it.name.endsWith("ourcesJar") || it.name.startsWith("dokkaGenerate")
+    }.configureEach { it.dependsOn(kspSingleTarget) }
 }

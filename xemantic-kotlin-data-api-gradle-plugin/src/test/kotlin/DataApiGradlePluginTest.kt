@@ -19,6 +19,9 @@ package com.xemantic.kotlin.data.api.gradle
 import com.xemantic.kotlin.test.assert
 import kotlin.test.Test
 
+// only ever configured, never built with: these tests have no Android SDK to count on
+private const val ANDROID_PLUGIN_VERSION = "9.5.3"
+
 private const val PLUGIN = """id("com.xemantic.kotlin.data.api") version "%s""""
 
 /**
@@ -159,6 +162,19 @@ class DataApiGradlePluginTest {
 
         // then
         project.build("sourcesJar", "jvmSourcesJar", "compileKotlinJvm")
+    }
+
+    @Test
+    fun `should generate the DSL for a single target where KSP isolates projects`() {
+        // given
+        // isolating projects, KSP makes its task depend on whatever builds the source sets
+        // it reads — and the generated directory is in commonMain, written by that very task
+        val project = multiplatformProject(targets = "jvm()").apply {
+            file("gradle.properties", "ksp.project.isolation.enabled=true")
+        }
+
+        // then
+        project.build("sourcesJar", "compileKotlinJvm")
     }
 
     @Test
@@ -326,6 +342,43 @@ class DataApiGradlePluginTest {
         assert(
             "'var name: String?' cannot be called in this context with an implicit receiver"
                 in result.output
+        )
+    }
+
+    @Test
+    fun `should explain a multiplatform project whose only target is Android`() {
+        // given
+        // KSP has no single task for an Android target to hand the processor to, so the
+        // builders of commonMain would silently never exist
+        val project = ConsumerProject(
+            buildScript = """
+                plugins {
+                    kotlin("multiplatform") version "$KOTLIN_VERSION"
+                    id("com.android.kotlin.multiplatform.library") version "$ANDROID_PLUGIN_VERSION"
+                    $ksp
+                    $plugin
+                }
+                kotlin {
+                    androidLibrary {
+                        namespace = "sample"
+                        compileSdk = 36
+                    }
+                }
+            """.trimIndent()
+        ).apply {
+            // a daemon of its own: the Android plugin does not fit into the metaspace of the
+            // one the other tests share, which then takes them all down with it
+            file("gradle.properties", "org.gradle.jvmargs=-XX:MaxMetaspaceSize=1g")
+            file("src/commonMain/kotlin/Person.kt", PERSON)
+        }
+
+        // when
+        val result = project.buildAndFail("help")
+
+        // then
+        assert(
+            "does not support a multiplatform project whose only target is Android, which " +
+                "project ':' is" in result.output
         )
     }
 

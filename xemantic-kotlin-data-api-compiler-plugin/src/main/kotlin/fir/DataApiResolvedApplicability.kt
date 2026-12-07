@@ -28,6 +28,7 @@ import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.containingClassLookupTag
 import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
 import org.jetbrains.kotlin.fir.declarations.hasAnnotation
 import org.jetbrains.kotlin.fir.declarations.utils.isCompanion
 import org.jetbrains.kotlin.fir.expressions.FirCallableReferenceAccess
@@ -217,8 +218,19 @@ private class InaccessibleReferenceFinder(
         if (element is FirResolvable) {
             val symbol = element.calleeReference.toResolvedCallableSymbol()
             if (symbol != null) {
-                // inlined into the expression before reach is a question
-                if (symbol is FirPropertySymbol && symbol.isConst) return
+                // read, a constant is inlined into the expression before reach is a question,
+                // and nothing is left of the access but a receiver that is more than a name,
+                // which is still evaluated; referred to (`::LIMIT`), it is a property like the
+                // next one, bound to the instance it is a member of
+                if (symbol is FirPropertySymbol && symbol.isConst &&
+                    element !is FirCallableReferenceAccess
+                ) {
+                    (element as? FirQualifiedAccessExpression)
+                        ?.explicitReceiver
+                        ?.takeUnless { it is FirResolvedQualifier }
+                        ?.accept(this)
+                    return
+                }
                 if (symbol.isInaccessible()) {
                     found = symbol.inaccessibleReference()
                     return
@@ -265,13 +277,24 @@ private class InaccessibleReferenceFinder(
     // visibilities of its own, and one this did not think of should be reported, not crash
     private fun FirCallableSymbol<*>.isInaccessible(
         visibility: Visibility = this.visibility
+    ): Boolean = when {
+        // no declaration at all, but the conversion of a lambda into a `fun interface`, which
+        // takes the visibility of the interface — and a class out of reach by name is not out
+        // of reach of a copied expression, as the constructor of a private class shows
+        origin == FirDeclarationOrigin.SamConstructor -> false
+        else -> isInaccessible(visibility, callableId?.packageName)
+    }
+
+    private fun FirCallableSymbol<*>.isInaccessible(
+        visibility: Visibility,
+        declaringPackage: FqName?
     ): Boolean = when (visibility) {
         Visibilities.Public, Visibilities.Internal, Visibilities.Local -> false
         // the builder is no subclass, so of `protected` it only has the package half, which
         // is the JVM's to give: Kotlin's own `protected` is compiled into the very same thing
-        JavaVisibilities.PackageVisibility -> callableId?.packageName != builderPackage
+        JavaVisibilities.PackageVisibility -> declaringPackage != builderPackage
         Visibilities.Protected, in JAVA_VISIBILITIES ->
-            callableId?.packageName != builderPackage && !isInheritedByTheDefault()
+            declaringPackage != builderPackage && !isInheritedByTheDefault()
         else -> !isDeclaredByTheDefault()
     }
 
@@ -284,7 +307,9 @@ private class InaccessibleReferenceFinder(
      * nested in it. The other is the companion a `@JvmField` is declared
      * in — such a property is a static field of the class the companion belongs to, read
      * without the companion's instance. That is true of a companion alone: any other receiver
-     * of a `@JvmField` is an instance like the next one, and is visited as such.
+     * of a `@JvmField` is an instance like the next one, and is visited as such. And it is
+     * true of a read alone: a reference to the property (`Companion::FIELD`) is bound to the
+     * companion's instance, which it captures.
      */
     private fun FirQualifiedAccessExpression.findNominalReceivers(symbol: FirCallableSymbol<*>) {
         val qualifier = explicitReceiver
@@ -294,7 +319,9 @@ private class InaccessibleReferenceFinder(
         ) {
             nominalReceivers += qualifier
         }
-        if (symbol is FirPropertySymbol && symbol.isJvmField()) {
+        if (symbol is FirPropertySymbol && symbol.isJvmField() &&
+            this !is FirCallableReferenceAccess
+        ) {
             dispatchReceiver?.let { nominalReceivers += it }
         }
     }

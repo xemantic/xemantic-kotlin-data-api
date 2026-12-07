@@ -1001,6 +1001,33 @@ class DataApiProcessorTest {
     }
 
     @Test
+    fun `should opt in where the package declares an OptIn of its own`() {
+        // given: a class of the generated file's package beats a default import, and would
+        // be what the opt-ins of the generated file resolve to
+        // when
+        val processing = process(
+            fileAnnotations = "@file:kotlin.OptIn(ExperimentalId::class)\n\n",
+            code = """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalId
+            
+            @ExperimentalId
+            class UserId(val value: String)
+            
+            class OptIn(val newsletter: Boolean)
+            
+            @DataApi
+            class User(val id: UserId, val optIn: OptIn)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert("import kotlin.OptIn" in processing.file)
+        assert("var optIn: sample.OptIn? = null" in processing.file)
+    }
+
+    @Test
     fun `should leave out an opt-in to a marker the generated file cannot name`() {
         // given: a file opting into a marker private to it, for the sake of something other
         // than the annotated class

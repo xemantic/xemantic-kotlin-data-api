@@ -47,6 +47,7 @@ internal class ConsumerProject(buildScript: String, settings: String = "") {
                 repositories {
                     maven { url = uri("$repository") }
                     mavenCentral()
+                    google()
                     gradlePluginPortal()
                 }
             }
@@ -54,6 +55,7 @@ internal class ConsumerProject(buildScript: String, settings: String = "") {
                 repositories {
                     maven { url = uri("$repository") }
                     mavenCentral()
+                    google()
                 }
             }
             rootProject.name = "consumer"

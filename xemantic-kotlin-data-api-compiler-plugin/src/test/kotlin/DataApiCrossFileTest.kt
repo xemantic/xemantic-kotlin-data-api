@@ -353,6 +353,68 @@ class DataApiCrossFileTest {
     }
 
     @Test
+    fun `should evaluate a default converting a lambda into a private interface from the builder's file`() {
+        // given: a private `fun interface` is out of reach by name alone, like a private class
+        // whose constructor is not — top-level or nested, the JVM keeps both in the package
+        val config = SourceFile.kotlin(
+            "Pipeline.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApi
+            
+            private fun interface Step { fun run(): Int }
+            
+            private class Fixed(val value: Int) { fun run(): Int = value }
+            
+            @DataApi
+            class Pipeline(
+                val first: Any = Step { 1 },
+                val second: Any = Nested { 20 },
+                val third: Any = Fixed(300)
+            ) {
+                private fun interface Nested { fun run(): Int }
+                fun sum(): Int =
+                    (first as Step).run() + (second as Nested).run() + (third as Fixed).run()
+            }
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "PipelineBuilder.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            @DataApiBuilder
+            class PipelineBuilder {
+                var first: Any? = null
+                var second: Any? = null
+                var third: Any? = null
+                internal fun build(): Pipeline = generatedByCompilerPlugin()
+            }
+            
+            object Runner {
+                @JvmStatic fun sum(): Int = PipelineBuilder().build().sum()
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val sum = result.classLoader.loadClass("sample.Runner").getMethod("sum").invoke(null)
+        assert(sum == 321)
+    }
+
+    @Test
     fun `should evaluate a default calling a Java member of the package from the builder's file`() {
         // given: Java's `protected` reaches the package, as its lack of a modifier does, and
         // the builder, no subclass of anything, is a class of that package
