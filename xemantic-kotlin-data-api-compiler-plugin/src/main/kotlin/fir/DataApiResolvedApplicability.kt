@@ -1,0 +1,221 @@
+/*
+ * Copyright 2026 Kazimierz Pogoda / Xemantic
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.xemantic.kotlin.data.api.compiler.fir
+
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.Visibilities
+import org.jetbrains.kotlin.descriptors.java.JavaVisibilities
+import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
+import org.jetbrains.kotlin.fir.containingClassLookupTag
+import org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess
+import org.jetbrains.kotlin.fir.declarations.utils.isConst
+import org.jetbrains.kotlin.fir.declarations.utils.isLocal
+import org.jetbrains.kotlin.fir.declarations.utils.modality
+import org.jetbrains.kotlin.fir.declarations.utils.visibility
+import org.jetbrains.kotlin.fir.expressions.FirResolvable
+import org.jetbrains.kotlin.fir.references.toResolvedCallableSymbol
+import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
+import org.jetbrains.kotlin.fir.resolve.getSuperClassSymbolOrAny
+import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
+import org.jetbrains.kotlin.fir.resolve.toSymbol
+import org.jetbrains.kotlin.fir.scopes.getFunctions
+import org.jetbrains.kotlin.fir.scopes.unsubstitutedScope
+import org.jetbrains.kotlin.fir.symbols.SymbolInternals
+import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.types.ConeFlexibleType
+import org.jetbrains.kotlin.fir.types.isNullableAny
+import org.jetbrains.kotlin.fir.unwrapFakeOverrides
+import org.jetbrains.kotlin.fir.visitors.FirVisitorVoid
+import org.jetbrains.kotlin.name.ClassId
+import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.Name
+
+/**
+ * The reason `@DataApi` cannot generate for this class that only a **resolved** class can tell —
+ * `null` when there is none.
+ *
+ * [dataApiViolation] is read as early as supertype resolution, so it sees unresolved syntax and
+ * nothing else. The rules here need a supertype's members or a resolved default expression, and
+ * are therefore the checker's alone: the generator and the status transformer run long before
+ * either exists. That costs nothing, since a class these reject is still generated for
+ * consistently, and the one diagnostic stops the compilation before the backend that would have
+ * crashed on it, or emitted a class failing to load.
+ */
+internal fun FirClassSymbol<*>.resolvedDataApiViolation(
+    context: CheckerContext,
+    requireBuilder: Boolean
+): String? = finalDataMemberViolation(context)
+    ?: inaccessibleDefaultViolation(context.session)
+    ?: if (requireBuilder) missingBuilderViolation(context.session) else null
+
+/**
+ * The symbol processor generated no builder for this class, which leaves it with constructors
+ * lowered out of reach and nothing to call instead — and the call site with an "Argument type
+ * mismatch" against the constructor for an explanation.
+ *
+ * It happens to a class the processor never saw: one declared outside `commonMain` in a
+ * multiplatform project, where generation is a single pass over the common code, or anywhere
+ * at all when the processor is not applied.
+ */
+private fun FirClassSymbol<*>.missingBuilderViolation(session: FirSession): String? {
+    val className = classId.shortClassName
+    // named as the processor names it: the names of the enclosing classes run together
+    val builderName = classId.relativeClassName.pathSegments().joinToString("") + "Builder"
+    val builderId = ClassId(classId.packageFqName, Name.identifier(builderName))
+    if (session.symbolProvider.getClassLikeSymbolByClassId(builderId) != null) return null
+    return "'@DataApi' generates the builder DSL of '$className' with a symbol processor, but " +
+        "there is no '$builderName' — the processor did not run over the source set declaring " +
+        "'$className'; in a multiplatform project it runs over 'commonMain' alone"
+}
+
+/**
+ * A generated `equals`, `hashCode` or `toString` would override one a superclass declares
+ * `final`. Nothing reports that for a plugin-generated override, and the class compiles into one
+ * the JVM refuses to load.
+ *
+ * The member is looked up in the superclass's **scope**, never among its raw declarations: the
+ * scope answers for the whole hierarchy at once, and it is the only place a Java class has
+ * resolved parameter types — a Java declaration read directly still carries the type reference
+ * of the Java model, and asking for its resolved type is a `ClassCastException`.
+ */
+private fun FirClassSymbol<*>.finalDataMemberViolation(context: CheckerContext): String? {
+    val session = context.session
+    val scope = (getSuperClassSymbolOrAny(session) ?: return null).unsubstitutedScope(
+        session,
+        context.scopeSession,
+        withForcedTypeCalculator = false,
+        memberRequiredPhase = null
+    )
+    generatedDataMemberNames(this).forEach { name ->
+        val member = scope.getFunctions(name).firstOrNull { it.isDataMember(name, session) }
+            ?: return@forEach
+        if (member.modality == Modality.FINAL) {
+            // the scope of a generic superclass hands out a substituted copy of the member
+            val declaring = member.unwrapFakeOverrides().containingClassLookupTag()
+            return "'@DataApi' generates '$name' for '${classId.shortClassName}', but its " +
+                "superclass '${declaring?.classId?.shortClassName}' declares '$name' final"
+        }
+    }
+    return null
+}
+
+/**
+ * Whether this function is the `Any` member called [name]. Matched by its full signature, which
+ * a resolved class allows: a superclass may be a Java one, where nothing says `override` — and
+ * where the parameter of `equals` is the flexible `Any!`, and not `Any?`.
+ */
+private fun FirNamedFunctionSymbol.isDataMember(name: Name, session: FirSession): Boolean {
+    val parameters = valueParameterSymbols
+    if (name != EQUALS_NAME) return parameters.isEmpty()
+    val type = parameters.singleOrNull()?.resolvedReturnType?.fullyExpandedType(session)
+        ?: return false
+    return type.isNullableAny || (type is ConeFlexibleType && type.upperBound.isNullableAny)
+}
+
+/**
+ * A default value refers to a declaration that is out of reach of the generated builder.
+ *
+ * `build()` evaluates a copy of each default expression, from the builder's own file — so a
+ * `private` top-level or companion member it refers to needs an accessor synthesized across
+ * files, which the JVM backend cannot do and crashes over. A `const` is exempt, being inlined
+ * into the expression before that, and so is whatever the default declares itself — a member of
+ * an anonymous object, say — which is copied along with the expression referring to it.
+ */
+@OptIn(DirectDeclarationsAccess::class, SymbolInternals::class)
+private fun FirClassSymbol<*>.inaccessibleDefaultViolation(session: FirSession): String? {
+    val constructor = declarationSymbols
+        .filterIsInstance<FirConstructorSymbol>()
+        .firstOrNull { it.isPrimary }
+        ?: return null
+    constructor.valueParameterSymbols.forEach { parameter ->
+        val default = parameter.fir.defaultValue ?: return@forEach
+        val finder = InaccessibleReferenceFinder(session, builderPackage = classId.packageFqName)
+        default.accept(finder)
+        finder.found?.let { symbol ->
+            val visibility = when (symbol.visibility) {
+                Visibilities.Private, Visibilities.PrivateToThis -> "private"
+                JavaVisibilities.PackageVisibility -> "package-private"
+                else -> "protected"
+            }
+            val declaringClass = symbol.containingClassLookupTag()?.classId?.shortClassName
+            // a constructor has no name of its own to print, only `<init>`
+            val reference = if (symbol is FirConstructorSymbol) {
+                "the constructor of '$declaringClass'"
+            } else "'${symbol.name}'"
+            // a Java declaration has no `internal` to be made
+            val remedy = if (symbol.visibility in JAVA_VISIBILITIES) "public" else "internal"
+            return "'@DataApi' does not support a default value referring to a " +
+                "'$visibility' declaration, but the default of '${parameter.name}' refers to " +
+                "$reference — the builder evaluates the default from a file of its own; " +
+                "make $reference $remedy"
+        }
+    }
+    return null
+}
+
+private val JAVA_VISIBILITIES = setOf(
+    JavaVisibilities.PackageVisibility,
+    JavaVisibilities.ProtectedAndPackage,
+    JavaVisibilities.ProtectedStaticVisibility
+)
+
+/**
+ * Finds the first reference a file of [builderPackage] other than the one declaring it cannot
+ * make.
+ */
+private class InaccessibleReferenceFinder(
+    private val session: FirSession,
+    private val builderPackage: FqName
+) : FirVisitorVoid() {
+
+    var found: FirCallableSymbol<*>? = null
+
+    override fun visitElement(element: FirElement) {
+        if (found != null) return
+        if (element is FirResolvable) {
+            val symbol = element.calleeReference.toResolvedCallableSymbol()
+            if (symbol != null && symbol.isInaccessible()) {
+                found = symbol
+                return
+            }
+        }
+        element.acceptChildren(this)
+    }
+
+    // decided by what *is* within reach rather than by a list of what is not: Java has
+    // visibilities of its own, and one this did not think of should be reported, not crash
+    private fun FirCallableSymbol<*>.isInaccessible(): Boolean = when (visibility) {
+        Visibilities.Public, Visibilities.Internal, Visibilities.Local -> false
+        // the builder is no subclass, so of Java's `protected` it only has the package half
+        in JAVA_VISIBILITIES -> callableId?.packageName != builderPackage
+        else -> !(this is FirPropertySymbol && isConst) && !isDeclaredByTheDefault()
+    }
+
+    /**
+     * A member of an anonymous object or a local class. A default cannot refer to a local
+     * declaration other than its own, so such a member is one the builder gets a copy of.
+     */
+    private fun FirCallableSymbol<*>.isDeclaredByTheDefault(): Boolean =
+        containingClassLookupTag()?.toSymbol(session)?.isLocal == true
+
+}

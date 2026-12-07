@@ -23,13 +23,33 @@ import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
+import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Visibility
+import com.xemantic.kotlin.core.text.unaryPlus
+import java.io.File
 
 /** The fully qualified name of the annotation this processor acts on. */
 internal const val DATA_API_ANNOTATION = "com.xemantic.kotlin.data.api.DataApi"
+
+/**
+ * The KSP option listing the source directories of `commonMain`, separated like a path, in a
+ * multiplatform project — absent anywhere else.
+ *
+ * Everything this processor generates there ends up in `commonMain`, including, in a project
+ * with a single target, what it generates for a class of that target's own source set — which
+ * `commonMain` cannot see, so the generated file would not compile. With this option the
+ * processor generates only for the classes declared under one of these directories.
+ *
+ * A directory inside the project is given relative to it, and matched anywhere in the path of a
+ * file: an absolute path in an option would tie the outputs of KSP to one machine's checkout,
+ * and cost every consumer the build cache.
+ */
+internal const val COMMON_MAIN_OPTION = "com.xemantic.kotlin.data.api.commonMain"
 
 class DataApiProcessorProvider : SymbolProcessorProvider {
 
@@ -60,6 +80,7 @@ class DataApiProcessor(
             // in depth, so that a local class is reached and rejected rather than silently skipped
             .getSymbolsWithAnnotation(DATA_API_ANNOTATION, inDepth = true)
             .filterIsInstance<KSClassDeclaration>()
+            .filter { it.isInCommonMain() }
             .forEach { declaration ->
                 val violation = declaration.dataApiViolation { resolver.declares(declaration, it) }
                 // reported *and* skipped: generation runs long before anything reads a diagnostic,
@@ -68,6 +89,26 @@ class DataApiProcessor(
                 else declaration.generate(resolver)
             }
         return emptyList()
+    }
+
+    /**
+     * Whether this class is declared in one of the directories of [COMMON_MAIN_OPTION], or the
+     * option is not there to ask.
+     *
+     * A class that is not is left alone *silently*: the compiler plugin reports every
+     * `@DataApi` class with no builder, and says the same thing about this one as about a class
+     * the processor never got to see at all.
+     */
+    private fun KSClassDeclaration.isInCommonMain(): Boolean {
+        val roots = environment.options[COMMON_MAIN_OPTION]
+            ?.split(File.pathSeparator)
+            ?.filter { it.isNotEmpty() }
+            ?.map { it.replace('\\', '/').trimEnd('/') }
+        if (roots.isNullOrEmpty()) return true
+        val path = containingFile?.filePath?.replace('\\', '/') ?: return true
+        return roots.any { root ->
+            if (File(root).isAbsolute) path.startsWith("$root/") else "/$root/" in path
+        }
     }
 
     private fun KSClassDeclaration.generate(resolver: Resolver) {
@@ -166,6 +207,59 @@ internal class DataApiClass(
 
     val builderType: String = builderName.escaped() + typeArguments
 
+    /**
+     * What the code around the class opted into: the `@OptIn` of the class, of every class it is
+     * nested in, of its file, and of its primary constructor and the parameters of it.
+     *
+     * A generated file refers to everything the class refers to, a property type behind an
+     * opt-in marker included, and its author cannot edit it to opt in.
+     */
+    private val optedInto: List<KSDeclaration> = run {
+        val constructor = declaration.primaryConstructor
+        val annotated: List<KSAnnotated> = buildList {
+            addAll(this@run.declaration.enclosingChain())
+            addAll(listOfNotNull(this@run.declaration.containingFile, constructor))
+            addAll(constructor?.parameters.orEmpty())
+        }
+        annotated
+            .flatMap { it.annotations }
+            .filter { it.isAnnotation("kotlin.OptIn") }
+            .flatMap { it.arguments.flatMap { argument -> argument.value.asTypes() } }
+            .map { it.declaration }
+    }
+
+    /**
+     * The opt-in markers the class, or a class it is nested in, is annotated with: a builder of
+     * an experimental class is as experimental as the class.
+     */
+    private val markers: List<KSDeclaration> = declaration.enclosingChain()
+        .flatMap { it.annotations }
+        .map { it.annotationType.resolve().declaration }
+        .filter { marker -> marker.annotations.any { it.isAnnotation("kotlin.RequiresOptIn") } }
+
+    /** The opt-ins of the builder class, one annotation per line, or empty — see [optIns]. */
+    val classOptIns: String = optIns(target = "CLASS")
+
+    /** The opt-ins of the factory function and of `copy`, likewise. */
+    val functionOptIns: String = optIns(target = "FUNCTION")
+
+    /**
+     * The opt-ins a generated declaration of the given annotation [target] repeats.
+     *
+     * A marker is repeated as itself only where it can be written — on a target it allows, and
+     * with no arguments to supply. Anywhere else the declaration opts into it instead, which
+     * keeps the file compiling, at the price of that one declaration not passing the
+     * requirement on to its callers.
+     */
+    private fun optIns(target: String): String = buildString {
+        val [repeated, optedIntoInstead] = markers.partition { it.isApplicableBareTo(target) }
+        val optIns = (optedInto + optedIntoInstead).map { imports.nameOf(it) }.distinct()
+        if (optIns.isNotEmpty()) {
+            +"@OptIn(${optIns.joinToString { "$it::class" }})\n"
+        }
+        repeated.map { imports.nameOf(it) }.distinct().forEach { +"@$it\n" }
+    }
+
     val properties: List<DataApiProperty> = declaration.primaryConstructor!!.parameters
         .map { DataApiProperty(it, imports) }
 
@@ -223,6 +317,40 @@ internal class DataApiClass(
     private fun List<KSTypeParameter>.source(transform: (KSTypeParameter) -> String): String =
         if (isEmpty()) "" else joinToString(prefix = "<", postfix = ">", transform = transform)
 
+}
+
+private fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean =
+    shortName.asString() == qualifiedName.substringAfterLast('.') &&
+        annotationType.resolve().declaration.qualifiedName?.asString() == qualifiedName
+
+/**
+ * Whether this annotation class can annotate a declaration of the given [target], an
+ * `AnnotationTarget` name, with nothing in parentheses.
+ */
+private fun KSDeclaration.isApplicableBareTo(target: String): Boolean {
+    val parameters = (this as? KSClassDeclaration)?.primaryConstructor?.parameters.orEmpty()
+    if (parameters.isNotEmpty()) return false
+    val targets = annotations
+        .firstOrNull { it.isAnnotation("kotlin.annotation.Target") }
+        // an annotation declaring no targets is applicable to a class and a function alike
+        ?: return true
+    return targets.arguments
+        .flatMap { (it.value as? List<*>) ?: listOf(it.value) }
+        .any { it.enumEntryName() == target }
+}
+
+/** The name of an enum entry given as an annotation argument, however KSP models it. */
+private fun Any?.enumEntryName(): String = when (this) {
+    is KSType -> declaration.simpleName.asString()
+    is KSDeclaration -> simpleName.asString()
+    else -> toString().substringAfterLast('.')
+}
+
+/** The classes of an annotation argument holding one `KClass` or several. */
+private fun Any?.asTypes(): List<KSType> = when (this) {
+    is KSType -> listOf(this)
+    is List<*> -> filterIsInstance<KSType>()
+    else -> emptyList()
 }
 
 /** One primary constructor property, as the generated builder mirrors it. */

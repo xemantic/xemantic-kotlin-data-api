@@ -35,17 +35,20 @@ import java.io.ByteArrayOutputStream
 @OptIn(ExperimentalCompilerApi::class)
 internal fun process(
     @Language("kotlin") code: String,
-    explicitApi: Boolean = false
+    explicitApi: Boolean = false,
+    fileAnnotations: String = "",
+    commonMain: String? = null
 ): DataApiProcessing {
     val messages = ByteArrayOutputStream()
     val compilation = KotlinCompilation().apply {
-        sources = listOf(SourceFile.kotlin("Sample.kt", SAMPLE_PREAMBLE + code))
+        sources = listOf(SourceFile.kotlin("Sample.kt", fileAnnotations + SAMPLE_PREAMBLE + code))
         // the snippets refer to `@DataApi`, which is on this module's own test classpath
         inheritClassPath = true
         useKsp2()
         configureKsp {
             symbolProcessorProviders += DataApiProcessorProvider()
             if (explicitApi) processorOptions[EXPLICIT_API_OPTION] = "true"
+            if (commonMain != null) processorOptions[COMMON_MAIN_OPTION] = commonMain
         }
         messageOutputStream = messages
     }

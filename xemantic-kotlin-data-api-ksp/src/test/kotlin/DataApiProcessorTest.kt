@@ -18,6 +18,7 @@ package com.xemantic.kotlin.data.api.ksp
 
 import com.xemantic.kotlin.test.assert
 import com.xemantic.kotlin.test.sameAs
+import java.io.File
 import kotlin.test.Test
 
 class DataApiProcessorTest {
@@ -873,6 +874,246 @@ class DataApiProcessorTest {
                 generatedByCompilerPlugin()
             
         """.trimIndent()
+    }
+
+    @Test
+    fun `should carry the opt-ins of the class onto everything it generates`() {
+        // given: a property type behind an opt-in marker, which the generated file — one its
+        // author cannot edit — refers to just as the class does
+        // when
+        val processing = process(
+            """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalId
+            
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalUser
+            
+            @ExperimentalId
+            class UserId(val value: String)
+            
+            @OptIn(ExperimentalId::class)
+            @ExperimentalUser
+            @DataApi
+            class User(val id: UserId)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        processing.file sameAs /* language=kotlin */ """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.DataApiDsl
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            /**
+             * The properties of a [User] under construction. Every property is optional here; the required ones left unassigned are reported once the block completes.
+             */
+            @OptIn(ExperimentalId::class)
+            @ExperimentalUser
+            @DataApiBuilder
+            @DataApiDsl
+            class UserBuilder internal constructor() {
+            
+                var id: UserId? = null
+            
+                /**
+                 * Creates a [User] from the assigned properties. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+                 */
+                internal fun build(): User = generatedByCompilerPlugin()
+            
+            }
+            
+            /**
+             * Builds a [User] from the properties assigned in [block]. A property left unassigned takes its declared default value, while one assigned `null` stays `null`.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @OptIn(ExperimentalId::class)
+            @ExperimentalUser
+            fun User(block: UserBuilder.() -> Unit): User =
+                UserBuilder().apply(block).build()
+            
+            /**
+             * Creates a copy of this [User], with everything [block] does not change carried over.
+             *
+             * Unlike a `data` class `copy`, this signature does not mention the properties, so it does not change when they do.
+             *
+             * @throws IllegalArgumentException when a required property was left unassigned.
+             */
+            @OptIn(ExperimentalId::class)
+            @ExperimentalUser
+            @Suppress("UNUSED_PARAMETER", "UnusedReceiverParameter")
+            fun User.copy(block: UserBuilder.() -> Unit): User =
+                generatedByCompilerPlugin()
+            
+        """.trimIndent()
+    }
+
+    @Test
+    fun `should generate a file that compiles from a KDoc containing a block comment`() {
+        // given: block comments nest, so the pair is balanced in the author's source and has to
+        // stay balanced in the copy
+        // when
+        val processing = process(
+            """
+            /**
+             * A person.
+             *
+             * ```
+             * Person { name = "x" } /* a note */
+             * ```
+             */
+            @DataApi
+            class Person(val name: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert("Person { name = \"x\" } /* a note */" in processing.file)
+    }
+
+    @Test
+    fun `should carry an opt-in of the annotated file onto everything it generates`() {
+        // when
+        val processing = process(
+            fileAnnotations = "@file:OptIn(ExperimentalId::class)\n\n",
+            code = """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalId
+            
+            @ExperimentalId
+            class UserId(val value: String)
+            
+            @DataApi
+            class User(val id: UserId)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert(
+            processing.file.lines().count { it == "@OptIn(ExperimentalId::class)" } == 3
+        )
+    }
+
+    @Test
+    fun `should opt into a marker of the class where the marker itself cannot be repeated`() {
+        // given: a marker applicable to a class alone, which the factory and `copy` — functions
+        // — cannot be annotated with
+        // when
+        val processing = process(
+            """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            @Target(AnnotationTarget.CLASS)
+            annotation class ExperimentalUser
+            
+            @ExperimentalUser
+            @DataApi
+            class User(val id: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val annotations = processing.file.lines().filter { "ExperimentalUser" in it }
+        assert(
+            annotations == listOf(
+                "@ExperimentalUser",
+                "@OptIn(ExperimentalUser::class)",
+                "@OptIn(ExperimentalUser::class)"
+            )
+        )
+    }
+
+    @Test
+    fun `should opt into a marker of the class that takes arguments`() {
+        // given: the arguments are the author's to supply, and are not repeated
+        // when
+        val processing = process(
+            """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class Experimental(val since: String)
+            
+            @Experimental(since = "1.0")
+            @DataApi
+            class User(val id: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert(
+            processing.file.lines().count { it == "@OptIn(Experimental::class)" } == 3
+        )
+    }
+
+    @Test
+    fun `should carry the opt-ins around the class onto everything it generates`() {
+        // given: what lets the class name a property type is not always written on the class
+        // when
+        val processing = process(
+            """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalId
+            
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalName
+            
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalAge
+            
+            @ExperimentalId
+            class UserId(val value: String)
+            
+            @ExperimentalName
+            class UserName(val value: String)
+            
+            @ExperimentalAge
+            class UserAge(val value: Int)
+            
+            @OptIn(ExperimentalId::class)
+            class Users {
+                @DataApi
+                class User @OptIn(ExperimentalName::class) constructor(
+                    val id: UserId,
+                    val name: UserName,
+                    @property:OptIn(ExperimentalAge::class) @param:OptIn(ExperimentalAge::class)
+                    val age: UserAge
+                )
+                companion object
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert(
+            processing.file.lines().count {
+                it == "@OptIn(ExperimentalId::class, ExperimentalName::class, ExperimentalAge::class)"
+            } == 3
+        )
+    }
+
+    @Test
+    fun `should generate only for the classes of the common source set it is told about`() {
+        // given: the snippet is compiled from a directory called `sources`
+        val code = """
+            @DataApi
+            class Person(val name: String)
+        """.trimIndent()
+
+        // when
+        val inCommonMain = process(code, commonMain = "elsewhere${File.pathSeparator}sources")
+        val outsideCommonMain = process(code, commonMain = "src/commonMain/kotlin")
+
+        // then
+        assert(inCommonMain.generated.keys == setOf("PersonBuilder.kt"))
+        assert(outsideCommonMain.generated.isEmpty())
+        assert(outsideCommonMain.errors.isEmpty())
     }
 
 }

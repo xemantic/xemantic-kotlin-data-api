@@ -70,6 +70,7 @@ private fun Appendable.builder(model: DataApiClass) {
                 " here; the required ones left unassigned are reported once the block completes."
         ).joinToString("\n\n")
     )
+    +model.classOptIns
     +"@DataApiBuilder\n"
     +"@DataApiDsl\n"
     +"${model.visibility}class ${model.builderName.escaped()}${model.typeParameters}"
@@ -132,6 +133,7 @@ private fun Appendable.factory(model: DataApiClass) {
             REQUIRED_PROPERTY_TAG
         ).joinToString("\n\n")
     )
+    +model.functionOptIns
     +"${model.visibility}fun ${model.functionTypeParameters}"
     +"${model.factoryReceiver}${model.name.escaped()}"
     +"(block: ${model.builderType}.() -> Unit): ${model.classType}${model.whereClause} =\n"
@@ -154,6 +156,7 @@ private fun Appendable.copy(model: DataApiClass) {
             " properties, so it does not change when they do.\n\n$REQUIRED_PROPERTY_TAG"
     )
     // the stub uses neither its receiver nor its block; the body the compiler plugin writes does
+    +model.functionOptIns
     +"@Suppress(\"UNUSED_PARAMETER\", \"UnusedReceiverParameter\")\n"
     +"${model.visibility}fun ${model.functionTypeParameters}${model.classType}.copy"
     +"(block: ${model.builderType}.() -> Unit): ${model.classType}${model.whereClause} =\n"

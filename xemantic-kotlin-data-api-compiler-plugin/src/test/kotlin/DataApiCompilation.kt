@@ -36,11 +36,17 @@ import java.io.ByteArrayOutputStream
  * caller could construct, and the diagnostic is the only thing standing between the user and an
  * internal compiler error.
  */
-internal fun compile(@Language("kotlin") code: String): DataApiCompilation {
+internal fun compile(
+    @Language("kotlin") code: String,
+    requireBuilder: Boolean = false,
+    others: List<SourceFile> = emptyList()
+): DataApiCompilation {
     val messages = ByteArrayOutputStream()
     val result = KotlinCompilation().apply {
-        sources = listOf(SourceFile.kotlin("Sample.kt", SAMPLE_PREAMBLE + code))
-        compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+        sources = listOf(SourceFile.kotlin("Sample.kt", SAMPLE_PREAMBLE + code)) + others
+        // a snippet declares its classes with no symbol processor to write their builders, which
+        // the plugin would otherwise report on every one of them
+        compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar(requireBuilder))
         // the snippets refer to `@DataApi` and, where relevant, to kotlin.test — both of which are
         // on this module's own test classpath
         inheritClassPath = true

@@ -99,6 +99,43 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should name an enum class the way its source spells it`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            enum class Color { RED }
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error ==
+                "'@DataApi' is applicable only to a class, but 'Color' is declared as 'enum class'"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a private primary constructor`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Person private constructor(val name: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' requires a primary constructor its generated " +
+                "builder can call, but the one of 'Person' is declared 'private' — drop the " +
+                "modifier, the constructor is made 'internal' anyway"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
     fun `should reject a nested class whose enclosing class declares no companion object`() {
         // when
         val processing = process(

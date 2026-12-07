@@ -141,6 +141,170 @@ class DataApiGradlePluginTest {
     }
 
     @Test
+    fun `should let the sources jar of a multiplatform project wait for the generated sources`() {
+        // given
+        // every reader of commonMain reads the generated directory too, not only the compilations
+        // — the sources jar of a published library first of all — and Gradle fails the build
+        // over a reader that was not told which task writes it
+        val project = multiplatformProject(targets = "jvm(); js { nodejs() }")
+
+        // then
+        project.build("sourcesJar", "jvmSourcesJar", "compileKotlinJvm")
+    }
+
+    @Test
+    fun `should let the sources jar of a single target project wait for the generated sources`() {
+        // given
+        val project = multiplatformProject(targets = "jvm()")
+
+        // then
+        project.build("sourcesJar", "jvmSourcesJar", "compileKotlinJvm")
+    }
+
+    @Test
+    fun `should explain a multiplatform class the symbol processor does not reach`() {
+        // given
+        // the processor makes one pass, over commonMain, while the compiler plugin runs on
+        // every compilation and lowers the constructors of a class wherever it is declared
+        val project = multiplatformProject(targets = "jvm(); js { nodejs() }").apply {
+            file("src/jvmMain/kotlin/Local.kt", LOCAL)
+        }
+
+        // when
+        val result = project.buildAndFail("compileKotlinJvm")
+
+        // then
+        assert(
+            "'@DataApi' generates the builder DSL of 'Local' with a symbol processor, but " +
+                "there is no 'LocalBuilder'" in result.output
+        )
+    }
+
+    @Test
+    fun `should explain a class of the single target the symbol processor does not generate for`() {
+        // given
+        // with a single target the processor does see the class, on the compilation of that
+        // target — and everything it generates goes into commonMain, which does not
+        val project = multiplatformProject(targets = "jvm()").apply {
+            file("src/jvmMain/kotlin/Local.kt", LOCAL)
+        }
+
+        // when
+        val result = project.buildAndFail("compileKotlinJvm")
+
+        // then
+        assert(
+            "'@DataApi' generates the builder DSL of 'Local' with a symbol processor, but " +
+                "there is no 'LocalBuilder'" in result.output
+        )
+        assert("Unresolved reference" !in result.output)
+    }
+
+    @Test
+    fun `should generate the DSL for the tests of a JVM project`() {
+        // given
+        val project = jvmProject().apply {
+            file(
+                "src/test/kotlin/Fixture.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Fixture(val id: String)
+                
+                fun fixture(): Fixture = Fixture { id = "1" }
+                """.trimIndent()
+            )
+        }
+
+        // then
+        project.build("compileTestKotlin")
+    }
+
+    @Test
+    fun `should keep the DSL scope of a library for the modules depending on it`() {
+        // given
+        // a builder is public API annotated with @DataApiDsl, and it is that annotation being a
+        // @DslMarker which keeps an outer builder's property out of a nested block — as long
+        // as the module compiling the call site can see the annotation class
+        val project = ConsumerProject(
+            settings = """include(":library", ":app")""",
+            // declared once, for both modules to apply: a Kotlin plugin loaded per module is
+            // a configuration error of its own
+            buildScript = """
+                plugins {
+                    kotlin("jvm") version "$KOTLIN_VERSION" apply false
+                    $ksp apply false
+                    $plugin apply false
+                }
+            """.trimIndent()
+        ).apply {
+            file(
+                "library/build.gradle.kts",
+                """
+                plugins {
+                    kotlin("jvm")
+                    id("com.google.devtools.ksp")
+                    id("com.xemantic.kotlin.data.api")
+                }
+                """.trimIndent()
+            )
+            file(
+                "library/src/main/kotlin/Company.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Address(val city: String)
+                
+                @DataApi
+                class Company(val name: String, val headquarters: Address)
+                """.trimIndent()
+            )
+            file(
+                "app/build.gradle.kts",
+                """
+                plugins {
+                    kotlin("jvm")
+                }
+                dependencies {
+                    implementation(project(":library"))
+                }
+                """.trimIndent()
+            )
+            file(
+                "app/src/main/kotlin/Main.kt",
+                """
+                package app
+                
+                import sample.Address
+                import sample.Company
+                
+                fun company(): Company = Company {
+                    headquarters = Address {
+                        city = "Berlin"
+                        name = "oops"
+                    }
+                }
+                """.trimIndent()
+            )
+        }
+
+        // when
+        val result = project.buildAndFail(":app:compileKotlin")
+
+        // then
+        assert(
+            "'var name: String?' cannot be called in this context with an implicit receiver"
+                in result.output
+        )
+    }
+
+    @Test
     fun `should require the KSP plugin`() {
         // given
         val project = jvmProject(plugins = "")
@@ -192,4 +356,13 @@ private const val MAIN = """
     public fun main() {
         println(Person { name = "Alice" }.copy { age = 42 })
     }
+""".trimIndent()
+
+private const val LOCAL = """
+    package sample
+
+    import com.xemantic.kotlin.data.api.DataApi
+
+    @DataApi
+    public class Local(public val path: String)
 """.trimIndent()

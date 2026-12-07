@@ -34,7 +34,7 @@ internal val DATA_API_VERSION_UNDER_TEST: String = property("dataApiVersion")
  * A consumer project in a directory of its own, resolving the plugin under test — and everything
  * the plugin resolves in turn — from the repository this build published them to.
  */
-internal class ConsumerProject(buildScript: String) {
+internal class ConsumerProject(buildScript: String, settings: String = "") {
 
     private val directory: File = Files.createTempDirectory("data-api-consumer").toFile()
 
@@ -57,7 +57,7 @@ internal class ConsumerProject(buildScript: String) {
                 }
             }
             rootProject.name = "consumer"
-            """.trimIndent()
+            """.trimIndent() + "\n" + settings
         )
         file("build.gradle.kts", buildScript)
     }

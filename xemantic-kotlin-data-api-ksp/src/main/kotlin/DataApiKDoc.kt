@@ -162,18 +162,54 @@ internal fun qualifyPropertyLinks(
 /**
  * Renders [text] as a KDoc comment indented by [indent], or an empty string when there is none.
  *
- * The text goes in as it is, apart from a comment terminator, which would end the block early.
+ * The text goes in as it is, apart from a comment delimiter with no counterpart — see
+ * [escapeUnbalancedComments].
  */
 internal fun renderKDoc(text: String?, indent: String = ""): String {
     if (text.isNullOrBlank()) return ""
     return buildString {
         +"$indent/**\n"
-        text.trimBlankEdges().replace("*/", "*&#47;").lines().forEach { line ->
+        text.trimBlankEdges().escapeUnbalancedComments().lines().forEach { line ->
             +"$indent *"
             if (line.isNotBlank()) +" $line"
             +"\n"
         }
         +"$indent */"
+    }
+}
+
+/**
+ * Escapes the comment delimiters that would change where the enclosing KDoc block ends.
+ *
+ * Kotlin block comments nest, so a balanced pair — an example containing a comment, say — is
+ * left exactly as written: it was balanced inside the author's KDoc and stays so in the copy.
+ * Only a delimiter with no counterpart is escaped — a terminator that would end the block early,
+ * an opener that would keep it from ending at all. Escaping every terminator and no opener, as
+ * this once did, is what unbalances a pair.
+ */
+internal fun String.escapeUnbalancedComments(): String {
+    val openers = ArrayDeque<Int>()
+    val terminators = mutableListOf<Int>()
+    var index = 0
+    while (index < length - 1) {
+        when {
+            startsWith("/*", index) -> { openers.addLast(index); index += 2 }
+            startsWith("*/", index) -> {
+                if (openers.isEmpty()) terminators += index else openers.removeLast()
+                index += 2
+            }
+            else -> index++
+        }
+    }
+    if (openers.isEmpty() && terminators.isEmpty()) return this
+    val escapes = openers.associateWith { "/&#42;" } + terminators.associateWith { "*&#47;" }
+    return buildString {
+        var position = 0
+        while (position < this@escapeUnbalancedComments.length) {
+            val escape = escapes[position]
+            if (escape != null) { +escape; position += 2 }
+            else { append(this@escapeUnbalancedComments[position]); position++ }
+        }
     }
 }
 

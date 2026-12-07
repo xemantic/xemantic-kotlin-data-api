@@ -28,14 +28,22 @@ import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
  * Registers the K2 frontend (FIR) and backend (IR) extensions of the `@DataApi` plugin.
  */
 @OptIn(ExperimentalCompilerApi::class)
-class DataApiCompilerPluginRegistrar : CompilerPluginRegistrar() {
+class DataApiCompilerPluginRegistrar internal constructor(
+    private val requireBuilder: Boolean
+) : CompilerPluginRegistrar() {
+
+    /**
+     * The registrar the compiler instantiates. The other constructor is for this module's own
+     * tests, whose snippets declare `@DataApi` classes with no symbol processor in sight.
+     */
+    constructor() : this(requireBuilder = true)
 
     override val pluginId: String = DATA_API_PLUGIN_ID
 
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
-        FirExtensionRegistrarAdapter.registerExtension(DataApiFirExtensionRegistrar())
+        FirExtensionRegistrarAdapter.registerExtension(DataApiFirExtensionRegistrar(requireBuilder))
         IrGenerationExtension.registerExtension(DataApiIrGenerationExtension())
     }
 

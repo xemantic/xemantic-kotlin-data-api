@@ -16,6 +16,7 @@
 
 package com.xemantic.kotlin.data.api.compiler
 
+import com.tschuchort.compiletesting.SourceFile
 import com.xemantic.kotlin.test.assert
 import kotlin.test.Test
 
@@ -146,6 +147,104 @@ class DataApiApplicabilityTest {
                 constructor() : this("anonymous", null)
             }
             """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
+    fun `should accept a default value referring to an internal or a private const declaration`() {
+        // given: an internal declaration is within reach of the builder's file, and a constant
+        // is inlined into the expression before reach is ever a question
+        // when
+        val result = compile(
+            """
+            private const val DEFAULT_PORT = 8080
+            internal fun defaultHost(): String = "localhost"
+            
+            @DataApi class Config(val host: String = defaultHost(), val port: Int = DEFAULT_PORT)
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
+    fun `should accept a default value using a lambda parameter and a local`() {
+        // given: declarations of the default expression itself are local, not hidden
+        // when
+        val result = compile(
+            """
+            @DataApi class Config(
+                val ports: List<Int> = listOf(1, 2).map { port -> val base = 8000; base + port }
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
+    fun `should accept a default value declaring an anonymous object with a private member`() {
+        // given: the member is declared by the default itself, so the builder gets a copy of it
+        // along with the expression referring to it
+        // when
+        val result = compile(
+            """
+            @DataApi class Config(
+                val order: Comparator<String> = object : Comparator<String> {
+                    private val lengths = HashMap<String, Int>()
+                    private fun length(text: String) = lengths.getOrPut(text) { text.length }
+                    override fun compare(a: String, b: String) = length(a) - length(b)
+                }
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
+    fun `should accept a class inheriting open data members`() {
+        // when
+        val result = compile(
+            """
+            abstract class Base {
+                override fun toString(): String = "base"
+                override fun hashCode(): Int = 1
+            }
+            
+            @DataApi class Leaf(val a: Int) : Base()
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
+    fun `should accept a class inheriting open data members from a Java class`() {
+        // given: a Java declaration has no resolved types of its own to be read directly, and
+        // spells the parameter of `equals` as the flexible `Any!`
+        // when
+        val result = compile(
+            "@DataApi class Leaf(val a: Int, val b: Int = defaultB()) : JavaBase()",
+            others = listOf(
+                SourceFile.java(
+                    "JavaBase.java",
+                    """
+                    public class JavaBase {
+                        protected static int defaultB() { return 1; }
+                        @Override public boolean equals(Object other) { return this == other; }
+                        @Override public int hashCode() { return 1; }
+                    }
+                    """.trimIndent()
+                )
+            )
         )
 
         // then

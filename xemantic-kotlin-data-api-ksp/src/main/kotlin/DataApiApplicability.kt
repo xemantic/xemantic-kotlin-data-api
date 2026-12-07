@@ -42,8 +42,10 @@ internal fun KSClassDeclaration.dataApiViolation(
     val name = simpleName.asString()
 
     if (classKind != ClassKind.CLASS) {
+        // spelled as in source, `enum class` rather than KSP's `enum_class`, which is also how
+        // the compiler plugin words the same mistake
         return "'@DataApi' is applicable only to a class, but '$name' is declared as " +
-            "'${classKind.type}'"
+            "'${classKind.type.replace('_', ' ')}'"
     }
     if (Modifier.INNER in modifiers) return "'@DataApi' is not applicable to an inner class"
     // tested before the nested-class rule, which a local class would otherwise trip with the
@@ -94,6 +96,15 @@ internal fun KSClassDeclaration.dataApiViolation(
 
     val constructor = primaryConstructor
         ?: return "'@DataApi' requires a primary constructor, which '$name' does not declare"
+
+    // the generated `build()` is the one caller of this constructor, from a file of its own
+    constructor.getVisibility().let { visibility ->
+        if (visibility !in ASSIGNABLE_VISIBILITIES) {
+            return "'@DataApi' requires a primary constructor its generated builder can call, " +
+                "but the one of '$name' is declared '${visibility.name.lowercase()}' — drop " +
+                "the modifier, the constructor is made 'internal' anyway"
+        }
+    }
 
     val propertyVisibilities = getAllProperties()
         .associate { it.simpleName.asString() to it.getVisibility() }

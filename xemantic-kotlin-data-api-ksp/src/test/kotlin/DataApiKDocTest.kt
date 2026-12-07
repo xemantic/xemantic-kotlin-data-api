@@ -256,18 +256,28 @@ class DataApiKDocTest {
     }
 
     @Test
-    fun `should keep a comment terminator in the text from ending the comment`() {
+    fun `should leave a balanced block comment in the text as it was written`() {
         // when
         val rendered = renderKDoc("matches `/* … */` blocks")
 
         // then
+        // block comments nest, so the pair that was balanced in the author's KDoc is balanced
+        // here too — while escaping one half of it would leave the other dangling
         assert(
             rendered == """
                 |/**
-                | * matches `/* … *&#47;` blocks
+                | * matches `/* … */` blocks
                 | */
             """.trimMargin()
         )
+    }
+
+    @Test
+    fun `should escape a comment delimiter that has no counterpart`() {
+        // then
+        assert("ends with */ here".escapeUnbalancedComments() == "ends with *&#47; here")
+        assert("starts /* here".escapeUnbalancedComments() == "starts /&#42; here")
+        assert("a */ b /* c */ d /* e".escapeUnbalancedComments() == "a *&#47; b /* c */ d /&#42; e")
     }
 
     @Test

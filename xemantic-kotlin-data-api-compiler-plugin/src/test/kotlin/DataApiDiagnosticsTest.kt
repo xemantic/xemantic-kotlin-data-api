@@ -16,6 +16,7 @@
 
 package com.xemantic.kotlin.data.api.compiler
 
+import com.tschuchort.compiletesting.SourceFile
 import com.xemantic.kotlin.test.assert
 import com.xemantic.kotlin.test.have
 import com.xemantic.kotlin.test.should
@@ -259,6 +260,226 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a private primary constructor`() {
+        // when
+        val result = compile(
+            """
+            @DataApi class Person private constructor(val name: String)
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' requires a primary constructor its generated builder can " +
+                    "call, but the one of 'Person' is declared 'private' — drop the modifier, " +
+                    "the constructor is made 'internal' anyway"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a default value referring to a private top-level declaration`() {
+        // when
+        val result = compile(
+            """
+            private val defaultPort = 8080
+            
+            @DataApi class Config(val host: String, val port: Int = defaultPort)
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'port' refers to 'defaultPort' — the " +
+                    "builder evaluates the default from a file of its own; make 'defaultPort' " +
+                    "internal"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a default value calling a private companion function`() {
+        // given: the reference sits inside a larger expression, where it has to be found too
+        // when
+        val result = compile(
+            """
+            @DataApi class Session(val user: String, val id: String = "s-" + newId().trim()) {
+                companion object {
+                    private fun newId(): String = "1"
+                }
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'id' refers to 'newId' — the builder " +
+                    "evaluates the default from a file of its own; make 'newId' internal"
+            )
+        }
+    }
+
+    @Test
+    fun `should name the class of a private constructor a default value calls`() {
+        // given: a constructor has no name of its own to be told apart by
+        // when
+        val result = compile(
+            """
+            class Outer private constructor() {
+                @DataApi class Inner(val outer: Outer = Outer())
+                companion object
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'outer' refers to the constructor of " +
+                    "'Outer' — the builder evaluates the default from a file of its own; make " +
+                    "the constructor of 'Outer' internal"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a default value calling a protected member of a Java class of another package`() {
+        // given: Java's `protected` is a visibility of its own, reaching the package as well,
+        // of which the builder — no subclass — has nothing in another package
+        // when
+        val result = compile(
+            "@DataApi class Leaf(val a: Int = defaultA()) : base.JavaBase()",
+            others = listOf(javaBase(equalsModifier = ""))
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a " +
+                    "'protected' declaration, but the default of 'a' refers to 'defaultA' — " +
+                    "the builder evaluates the default from a file of its own; make " +
+                    "'defaultA' public"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a class inheriting a final equals from a Java class`() {
+        // when
+        val result = compile(
+            "@DataApi class Leaf(val a: Int) : base.JavaBase()",
+            others = listOf(javaBase(equalsModifier = "final"))
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' generates 'equals' for 'Leaf', but its superclass " +
+                    "'JavaBase' declares 'equals' final"
+            )
+        }
+    }
+
+    @Test
+    fun `should leave a final member the class overrides itself to the compiler`() {
+        // given: a member the class declares is not generated, so the override is the
+        // author's own, and the compiler reports it the way it always does
+        // when
+        val result = compile(
+            """
+            abstract class Base {
+                final override fun toString(): String = "base"
+            }
+            
+            @DataApi class Leaf(val a: Int) : Base() {
+                override fun toString(): String = "leaf"
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(error == "'toString' in 'Base' is final and cannot be overridden.")
+        }
+    }
+
+    @Test
+    fun `should reject a class inheriting a final toString`() {
+        // when
+        val result = compile(
+            """
+            abstract class Base {
+                final override fun toString(): String = "base"
+            }
+            
+            @DataApi class Leaf(val a: Int) : Base()
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' generates 'toString' for 'Leaf', but its superclass " +
+                    "'Base' declares 'toString' final"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a class inheriting a final equals from a superclass further up`() {
+        // when
+        val result = compile(
+            """
+            abstract class Root {
+                final override fun equals(other: Any?): Boolean = this === other
+            }
+            
+            abstract class Base : Root()
+            
+            @DataApi class Leaf(val a: Int) : Base()
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' generates 'equals' for 'Leaf', but its superclass " +
+                    "'Root' declares 'equals' final"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a class the symbol processor generated no builder for`() {
+        // when
+        val result = compile(
+            """
+            class Outer {
+                @DataApi class Inner(val a: String)
+                companion object
+            }
+            """.trimIndent(),
+            requireBuilder = true
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' generates the builder DSL of 'Inner' with a symbol " +
+                    "processor, but there is no 'OuterInnerBuilder' — the processor did not " +
+                    "run over the source set declaring 'Inner'; in a multiplatform project it " +
+                    "runs over 'commonMain' alone"
+            )
+        }
+    }
+
+    @Test
     fun `should report the violation of every rejected class`() {
         // given: the checker runs per class, so two bad shapes in one file are two diagnostics
         // when
@@ -274,3 +495,16 @@ class DataApiDiagnosticsTest {
     }
 
 }
+
+private fun javaBase(equalsModifier: String) = SourceFile.java(
+    "base/JavaBase.java",
+    """
+    package base;
+    
+    public class JavaBase {
+        protected static int defaultA() { return 1; }
+        @Override public $equalsModifier boolean equals(Object other) { return this == other; }
+        @Override public int hashCode() { return 1; }
+    }
+    """.trimIndent()
+)
