@@ -351,6 +351,93 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a default value reading a JvmField through a private receiver`() {
+        // given: a `@JvmField` needs no accessor, and the instance it is read from is still
+        // one the builder has to get hold of
+        // when
+        val result = compile(
+            """
+            class Box {
+                @JvmField val value = 1
+            }
+
+            private fun box() = Box()
+
+            @DataApi class Config(val size: Int = box().value)
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'size' refers to 'box' — the builder " +
+                    "evaluates the default from a file of its own; make 'box' internal"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a default value assigning a property with a private setter`() {
+        // given: the property is public and so is reading it, which leaves the setter the
+        // only thing out of reach
+        // when
+        val result = compile(
+            """
+            @DataApi class Ticket(val id: Int = run { next += 1; next }) {
+                companion object {
+                    var next = 0
+                        private set
+                }
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'id' refers to the setter of 'next' — the " +
+                    "builder evaluates the default from a file of its own; make the setter of " +
+                    "'next' internal"
+            )
+        }
+    }
+
+    @Test
+    fun `should reject a default value calling a protected member of a class of another package`() {
+        // given: of `protected` the builder, no subclass, has the package half alone
+        // when
+        val result = compile(
+            "@DataApi class Leaf(val a: Int = defaultA()) : base.KotlinBase()",
+            others = listOf(
+                SourceFile.kotlin(
+                    "base/KotlinBase.kt",
+                    """
+                    package base
+
+                    open class KotlinBase {
+                        companion object {
+                            @JvmStatic protected fun defaultA(): Int = 1
+                        }
+                    }
+                    """.trimIndent()
+                )
+            )
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a " +
+                    "'protected' declaration, but the default of 'a' refers to 'defaultA' — " +
+                    "the builder evaluates the default from a file of its own; make " +
+                    "'defaultA' internal"
+            )
+        }
+    }
+
+    @Test
     fun `should name the class of a private constructor a default value calls`() {
         // given: a constructor has no name of its own to be told apart by
         // when

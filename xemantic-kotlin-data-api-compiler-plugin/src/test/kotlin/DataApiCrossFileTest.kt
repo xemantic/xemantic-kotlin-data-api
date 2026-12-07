@@ -97,6 +97,130 @@ class DataApiCrossFileTest {
     }
 
     @Test
+    fun `should evaluate a default naming a class with a private companion from the builder's file`() {
+        // given: the class is named only to qualify what it nests, and its companion's
+        // instance, which a private companion keeps out of reach, is never read
+        val config = SourceFile.kotlin(
+            "Engine.kt",
+            """
+            package sample
+
+            import com.xemantic.kotlin.data.api.DataApi
+
+            @DataApi
+            class Engine(
+                val mode: Engine.Mode = Engine.Mode.FAST,
+                val limits: Engine.Limits = Engine.Limits(),
+                val retries: Int = Engine.Defaults.retries
+            ) {
+                enum class Mode { FAST, SAFE }
+                class Limits(val max: Int = 40)
+                object Defaults {
+                    val retries = 2
+                }
+                private companion object {
+                    const val UNUSED = 1
+                }
+            }
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "EngineBuilder.kt",
+            """
+            package sample
+
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+
+            @DataApiBuilder
+            class EngineBuilder {
+                var mode: Engine.Mode? = null
+                var limits: Engine.Limits? = null
+                var retries: Int? = null
+                internal fun build(): Engine = generatedByCompilerPlugin()
+            }
+
+            object Runner {
+                @JvmStatic fun sum(): Int = EngineBuilder().build().run {
+                    mode.ordinal + limits.max + retries
+                }
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val sum = result.classLoader.loadClass("sample.Runner").getMethod("sum").invoke(null)
+        assert(sum == 42)
+    }
+
+    @Test
+    fun `should evaluate a default calling a protected member of the package from the builder's file`() {
+        // given: Kotlin's `protected` is the JVM's, which reaches the package, and the
+        // builder, no subclass of anything, is a class of that package
+        val config = SourceFile.kotlin(
+            "Leaf.kt",
+            """
+            package sample
+
+            import com.xemantic.kotlin.data.api.DataApi
+
+            open class Base {
+                companion object {
+                    @JvmStatic protected fun defaultA(): Int = 3
+                    @JvmStatic protected fun defaultB(): Int = 4
+                }
+            }
+
+            @DataApi
+            class Leaf(
+                val a: Int = defaultA(),
+                val b: Int = defaultB() + 0
+            ) : Base()
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "LeafBuilder.kt",
+            """
+            package sample
+
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+
+            @DataApiBuilder
+            class LeafBuilder {
+                var a: Int? = null
+                var b: Int? = null
+                internal fun build(): Leaf = generatedByCompilerPlugin()
+            }
+
+            object Runner {
+                @JvmStatic fun sum(): Int = LeafBuilder().build().run { a + b }
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val sum = result.classLoader.loadClass("sample.Runner").getMethod("sum").invoke(null)
+        assert(sum == 7)
+    }
+
+    @Test
     fun `should evaluate a default declaring a private member from the builder's file`() {
         // given: the member belongs to an anonymous object the default declares itself, which
         // is copied into `build()` whole — nothing of it stays behind in the file of the class

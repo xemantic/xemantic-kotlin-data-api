@@ -18,6 +18,10 @@ package com.xemantic.kotlin.data.api.compiler.fir
 
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
+import org.jetbrains.kotlin.descriptors.Visibility
+import org.jetbrains.kotlin.fir.expressions.FirQualifiedAccessExpression
+import org.jetbrains.kotlin.fir.expressions.FirVariableAssignment
+import org.jetbrains.kotlin.fir.expressions.unwrapLValue
 import org.jetbrains.kotlin.descriptors.java.JavaVisibilities
 import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirSession
@@ -203,17 +207,34 @@ private class InaccessibleReferenceFinder(
     // the anonymous objects and local classes the default declares, around the element visited
     private val declaredClasses = ArrayDeque<FirClassSymbol<*>>()
 
+    // the receivers that are there in name only, no instance being read through them
+    private val nominalReceivers = HashSet<FirExpression>()
+
     override fun visitElement(element: FirElement) {
         if (found != null) return
         if (element is FirResolvable) {
             val symbol = element.calleeReference.toResolvedCallableSymbol()
             if (symbol != null) {
-                // read with no instance to read it from, the receiver being there in name only
-                if (symbol.isReadStatically()) return
+                // inlined into the expression before reach is a question
+                if (symbol is FirPropertySymbol && symbol.isConst) return
                 if (symbol.isInaccessible()) {
                     found = symbol.inaccessibleReference()
                     return
                 }
+                if (element is FirQualifiedAccessExpression) {
+                    element.findNominalReceivers(symbol)
+                }
+            }
+        }
+        if (element is FirVariableAssignment) {
+            val property = element.unwrapLValue()
+                ?.calleeReference
+                ?.toResolvedCallableSymbol() as? FirPropertySymbol
+            // a property within reach may still keep its setter out of it
+            val setter = property?.setterSymbol?.visibility
+            if (setter != null && property.isInaccessible(setter)) {
+                found = property.inaccessibleReference(setter, setter = true)
+                return
             }
         }
         if (element is FirExpression && element.isPrivateCompanion()) return
@@ -228,25 +249,45 @@ private class InaccessibleReferenceFinder(
 
     // decided by what *is* within reach rather than by a list of what is not: Java has
     // visibilities of its own, and one this did not think of should be reported, not crash
-    private fun FirCallableSymbol<*>.isInaccessible(): Boolean = when (visibility) {
+    private fun FirCallableSymbol<*>.isInaccessible(
+        visibility: Visibility = this.visibility
+    ): Boolean = when (visibility) {
         Visibilities.Public, Visibilities.Internal, Visibilities.Local -> false
-        Visibilities.Protected -> !isInheritedByTheDefault()
-        // the builder is no subclass, so of Java's `protected` it only has the package half
+        // the builder is no subclass, so of `protected` it only has the package half, which
+        // is the JVM's to give: Kotlin's own `protected` is compiled into the very same thing
         JavaVisibilities.PackageVisibility -> callableId?.packageName != builderPackage
-        in JAVA_VISIBILITIES ->
+        Visibilities.Protected, in JAVA_VISIBILITIES ->
             callableId?.packageName != builderPackage && !isInheritedByTheDefault()
         else -> !isDeclaredByTheDefault()
     }
 
     /**
-     * A `const`, inlined into the expression before reach is a question, or a `@JvmField`, a
-     * static field of the class the companion belongs to.
+     * Tells the receivers of this access to [symbol] that no instance is read through.
+     *
+     * One is a qualifier that only names what follows it: `Config` in `Config.Mode.FAST` or in
+     * `Config.Nested()` is typed as the companion object of a class that has one, and still
+     * stands for nothing but the class. The other is the companion a `@JvmField` is declared
+     * in — such a property is a static field of the class the companion belongs to, read
+     * without the companion's instance. That is true of a companion alone: any other receiver
+     * of a `@JvmField` is an instance like the next one, and is visited as such.
      */
-    private fun FirCallableSymbol<*>.isReadStatically(): Boolean {
-        if (this !is FirPropertySymbol) return false
+    private fun FirQualifiedAccessExpression.findNominalReceivers(symbol: FirCallableSymbol<*>) {
+        val qualifier = explicitReceiver
+        if (qualifier is FirResolvedQualifier &&
+            qualifier !== dispatchReceiver &&
+            qualifier !== extensionReceiver
+        ) {
+            nominalReceivers += qualifier
+        }
+        if (symbol is FirPropertySymbol && symbol.isJvmField()) {
+            dispatchReceiver?.let { nominalReceivers += it }
+        }
+    }
+
+    private fun FirPropertySymbol.isJvmField(): Boolean {
         val jvmField = JvmStandardClassIds.Annotations.JvmField
         // the annotation is the field's, which is where the compiler files it
-        return isConst || hasAnnotation(jvmField, session) ||
+        return hasAnnotation(jvmField, session) ||
             backingFieldSymbol?.hasAnnotation(jvmField, session) == true
     }
 
@@ -270,7 +311,10 @@ private class InaccessibleReferenceFinder(
         }
     }
 
-    private fun FirCallableSymbol<*>.inaccessibleReference(): InaccessibleReference {
+    private fun FirCallableSymbol<*>.inaccessibleReference(
+        visibility: Visibility = this.visibility,
+        setter: Boolean = false
+    ): InaccessibleReference {
         val declaringClass = containingClassLookupTag()?.classId?.shortClassName
         return InaccessibleReference(
             visibility = when (visibility) {
@@ -279,9 +323,11 @@ private class InaccessibleReferenceFinder(
                 else -> "protected"
             },
             // a constructor has no name of its own to print, only `<init>`
-            reference = if (this is FirConstructorSymbol) {
-                "the constructor of '$declaringClass'"
-            } else "'$name'",
+            reference = when {
+                this is FirConstructorSymbol -> "the constructor of '$declaringClass'"
+                setter -> "the setter of '$name'"
+                else -> "'$name'"
+            },
             // a Java declaration has no `internal` to be made
             remedy = if (visibility in JAVA_VISIBILITIES) "public" else "internal"
         )
@@ -299,6 +345,8 @@ private class InaccessibleReferenceFinder(
      */
     private fun FirExpression.isPrivateCompanion(): Boolean {
         if (this !is FirResolvedQualifier && this !is FirThisReceiverExpression) return false
+        if (this in nominalReceivers) return false
+        if (this is FirResolvedQualifier && !resolvedToCompanionObject) return false
         val companion = resolvedType.toRegularClassSymbol(session) ?: return false
         if (!companion.isCompanion || companion.isLocal) return false
         if (companion.visibility != Visibilities.Private) return false
