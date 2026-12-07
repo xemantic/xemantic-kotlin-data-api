@@ -138,22 +138,6 @@ subprojects {
 
 }
 
-// Nothing is uploaded, and so nothing announced, before every module has been built and tested.
-// No publishing task depends on a test by itself, and the conventions make jreleaserAnnounce
-// depend on the publishing tasks plus the *root* build only, which does nothing here: in a
-// parallel build the release was announced while the tests - those of
-// xemantic-kotlin-data-api-test, which publishes nothing, above all - were still running. The
-// release bundle itself is uploaded only once the whole build succeeded; a snapshot is uploaded by
-// the repository tasks themselves, hence holding those back too.
-val everyBuild = subprojects.map { "${it.path}:build" }
-subprojects {
-    tasks.matching {
-        it.name == "publishToMavenCentral" || it.name.endsWith("ToMavenCentralRepository")
-    }.configureEach {
-        dependsOn(everyBuild)
-    }
-}
-
 // version-catalog-update rewrites gradle/libs.versions.toml in place; with keepUnusedVersions =
 // false it deletes any version not referenced by a [libraries]/[plugins] entry. kotlinTarget and
 // javaTarget are read only from build scripts (libs.versions.*/findVersion in build-logic), so

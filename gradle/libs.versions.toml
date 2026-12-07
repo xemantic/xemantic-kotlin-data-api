@@ -8,7 +8,7 @@ versionCatalogUpdatePlugin = "1.1.2"
 dokkaPlugin = "2.3.0"
 mavenPublishPlugin = "0.37.0"
 jreleaserPlugin = "1.27.0"
-xemanticConventionsPlugin = "0.7.1"
+xemanticConventionsPlugin = "0.8.0"
 kotlinCompileTesting = "0.16.0"
 # KSP versioning is decoupled from Kotlin's since 2.3.0
 ksp = "2.3.15"
