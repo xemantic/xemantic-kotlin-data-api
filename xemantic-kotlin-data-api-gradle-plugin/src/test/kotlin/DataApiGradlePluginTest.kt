@@ -224,6 +224,31 @@ class DataApiGradlePluginTest {
     }
 
     @Test
+    fun `should generate the DSL for the test fixtures of a JVM project`() {
+        // given
+        // any source set gets a compilation of its own, which the compiler plugin runs on, and
+        // so has to get the symbol processor too
+        val project = jvmProject(plugins = "$ksp\n`java-test-fixtures`").apply {
+            file(
+                "src/testFixtures/kotlin/Fixture.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Fixture(val id: String)
+                
+                fun fixture(): Fixture = Fixture { id = "1" }
+                """.trimIndent()
+            )
+        }
+
+        // then
+        project.build("compileTestFixturesKotlin")
+    }
+
+    @Test
     fun `should keep the DSL scope of a library for the modules depending on it`() {
         // given
         // a builder is public API annotated with @DataApiDsl, and it is that annotation being a
@@ -338,9 +363,9 @@ class DataApiGradlePluginTest {
 
 private const val PERSON = """
     package sample
-
+    
     import com.xemantic.kotlin.data.api.DataApi
-
+    
     /**
      * A person.
      *
@@ -352,7 +377,7 @@ private const val PERSON = """
 
 private const val MAIN = """
     package sample
-
+    
     public fun main() {
         println(Person { name = "Alice" }.copy { age = 42 })
     }
@@ -360,9 +385,9 @@ private const val MAIN = """
 
 private const val LOCAL = """
     package sample
-
+    
     import com.xemantic.kotlin.data.api.DataApi
-
+    
     @DataApi
     public class Local(public val path: String)
 """.trimIndent()

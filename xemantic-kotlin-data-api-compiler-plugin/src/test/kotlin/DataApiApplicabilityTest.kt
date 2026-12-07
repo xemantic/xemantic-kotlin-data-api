@@ -227,6 +227,26 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should accept a class inheriting a final function merely named like a data member`() {
+        // given: a member extension is final unless declared open, and shares the name and the
+        // number of value parameters with the member of `Any`, which it does not override
+        // when
+        val result = compile(
+            """
+            abstract class Base {
+                fun Int.toString(): String = "#" + this
+                fun Int.equals(other: Any?): Boolean = false
+            }
+            
+            @DataApi class Leaf(val a: Int) : Base()
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
     fun `should accept a class inheriting open data members from a Java class`() {
         // given: a Java declaration has no resolved types of its own to be read directly, and
         // spells the parameter of `equals` as the flexible `Any!`

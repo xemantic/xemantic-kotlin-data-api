@@ -35,8 +35,9 @@ import kotlin.test.Test
 class DataApiCrossFileTest {
 
     @Test
-    fun `should evaluate a default that is a private constant from the builder's file`() {
-        // given
+    fun `should evaluate a default read statically from the builder's file`() {
+        // given: a constant is inlined, and a `@JvmField` of a companion is a static field of
+        // the class, read without the instance a private companion keeps out of reach
         val config = SourceFile.kotlin(
             "Config.kt",
             """
@@ -47,7 +48,15 @@ class DataApiCrossFileTest {
             private const val DEFAULT_PORT = 8080
             
             @DataApi
-            class Config(val host: String, val port: Int = DEFAULT_PORT)
+            class Config(
+                val host: String,
+                val port: Int = DEFAULT_PORT,
+                val timeout: Int = DEFAULT_TIMEOUT
+            ) {
+                private companion object {
+                    @JvmField val DEFAULT_TIMEOUT = 30
+                }
+            }
             """.trimIndent()
         )
         val builder = SourceFile.kotlin(
@@ -62,11 +71,14 @@ class DataApiCrossFileTest {
             class ConfigBuilder {
                 var host: String? = null
                 var port: Int? = null
+                var timeout: Int? = null
                 internal fun build(): Config = generatedByCompilerPlugin()
             }
             
             object Runner {
-                @JvmStatic fun port(): Int = ConfigBuilder().apply { host = "h" }.build().port
+                @JvmStatic fun sum(): Int = ConfigBuilder().apply { host = "h" }.build().run {
+                    port + timeout
+                }
             }
             """.trimIndent()
         )
@@ -80,8 +92,8 @@ class DataApiCrossFileTest {
 
         // then
         assert(result.exitCode == KotlinCompilation.ExitCode.OK)
-        val port = result.classLoader.loadClass("sample.Runner").getMethod("port").invoke(null)
-        assert(port == 8080)
+        val sum = result.classLoader.loadClass("sample.Runner").getMethod("sum").invoke(null)
+        assert(sum == 8110)
     }
 
     @Test
@@ -136,6 +148,126 @@ class DataApiCrossFileTest {
         assert(result.exitCode == KotlinCompilation.ExitCode.OK)
         val compared = result.classLoader.loadClass("sample.Runner").getMethod("compared").invoke(null)
         assert(compared == 2)
+    }
+
+    @Test
+    fun `should evaluate a default declaring a subclass of a protected API from the builder's file`() {
+        // given: the anonymous object calls a protected constructor as its supertype's, and a
+        // protected member it inherits, and goes on doing both wherever it is copied to
+        val config = SourceFile.kotlin(
+            "Job.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApi
+            
+            abstract class Task protected constructor() {
+                protected fun weight(): Int = 7
+                abstract fun cost(): Int
+            }
+            
+            @DataApi
+            class Job(
+                val task: Task = object : Task() {
+                    override fun cost(): Int = listOf(1, 2).sumOf { it * weight() }
+                }
+            )
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "JobBuilder.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            @DataApiBuilder
+            class JobBuilder {
+                var task: Task? = null
+                internal fun build(): Job = generatedByCompilerPlugin()
+            }
+            
+            object Runner {
+                @JvmStatic fun cost(): Int = JobBuilder().build().task.cost()
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val cost = result.classLoader.loadClass("sample.Runner").getMethod("cost").invoke(null)
+        assert(cost == 21)
+    }
+
+    @Test
+    fun `should evaluate a default calling a Java member of the package from the builder's file`() {
+        // given: Java's `protected` reaches the package, as its lack of a modifier does, and
+        // the builder, no subclass of anything, is a class of that package
+        val config = SourceFile.kotlin(
+            "Limits.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApi
+            
+            @DataApi
+            class Limits(
+                val min: Int = JavaDefaults.min(),
+                val max: Int = JavaDefaults.max()
+            )
+            """.trimIndent()
+        )
+        val defaults = SourceFile.java(
+            "JavaDefaults.java",
+            """
+            package sample;
+            
+            public class JavaDefaults {
+                protected static int min() { return 1; }
+                static int max() { return 9; }
+            }
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "LimitsBuilder.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            @DataApiBuilder
+            class LimitsBuilder {
+                var min: Int? = null
+                var max: Int? = null
+                internal fun build(): Limits = generatedByCompilerPlugin()
+            }
+            
+            object Runner {
+                @JvmStatic fun range(): Int = LimitsBuilder().build().run { max - min }
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, defaults, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val range = result.classLoader.loadClass("sample.Runner").getMethod("range").invoke(null)
+        assert(range == 8)
     }
 
 }

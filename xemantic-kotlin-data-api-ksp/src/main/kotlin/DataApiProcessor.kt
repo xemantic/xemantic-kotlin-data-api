@@ -31,23 +31,24 @@ import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Visibility
 import com.xemantic.kotlin.core.text.unaryPlus
-import java.io.File
+import java.net.URLDecoder
 
 /** The fully qualified name of the annotation this processor acts on. */
 internal const val DATA_API_ANNOTATION = "com.xemantic.kotlin.data.api.DataApi"
 
 /**
- * The KSP option listing the source directories of `commonMain`, separated like a path, in a
- * multiplatform project — absent anywhere else.
+ * The KSP option listing the source directories of `commonMain` in a multiplatform project —
+ * absent anywhere else.
  *
  * Everything this processor generates there ends up in `commonMain`, including, in a project
  * with a single target, what it generates for a class of that target's own source set — which
  * `commonMain` cannot see, so the generated file would not compile. With this option the
  * processor generates only for the classes declared under one of these directories.
  *
- * A directory inside the project is given relative to it, and matched anywhere in the path of a
- * file: an absolute path in an option would tie the outputs of KSP to one machine's checkout,
- * and cost every consumer the build cache.
+ * The directories are absolute, each URL-encoded — KSP takes no whitespace in an option handed
+ * over the way this one is — and separated by `:`. Absolute, because a file is known by an
+ * absolute path and nothing else, and a relative directory looked for inside it is also found
+ * where it does not start: in the path of another source set, or of the checkout.
  */
 internal const val COMMON_MAIN_OPTION = "com.xemantic.kotlin.data.api.commonMain"
 
@@ -101,15 +102,15 @@ class DataApiProcessor(
      */
     private fun KSClassDeclaration.isInCommonMain(): Boolean {
         val roots = environment.options[COMMON_MAIN_OPTION]
-            ?.split(File.pathSeparator)
+            ?.split(':')
             ?.filter { it.isNotEmpty() }
-            ?.map { it.replace('\\', '/').trimEnd('/') }
+            ?.map { URLDecoder.decode(it, Charsets.UTF_8).normalized() }
         if (roots.isNullOrEmpty()) return true
-        val path = containingFile?.filePath?.replace('\\', '/') ?: return true
-        return roots.any { root ->
-            if (File(root).isAbsolute) path.startsWith("$root/") else "/$root/" in path
-        }
+        val path = containingFile?.filePath?.normalized() ?: return true
+        return roots.any { path.startsWith("$it/") }
     }
+
+    private fun String.normalized(): String = replace('\\', '/').trimEnd('/')
 
     private fun KSClassDeclaration.generate(resolver: Resolver) {
         val packageName = packageName.asString()

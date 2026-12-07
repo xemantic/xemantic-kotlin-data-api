@@ -23,6 +23,16 @@ import org.jetbrains.kotlin.fir.FirElement
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.containingClassLookupTag
+import org.jetbrains.kotlin.fir.declarations.FirClass
+import org.jetbrains.kotlin.fir.declarations.hasAnnotation
+import org.jetbrains.kotlin.fir.declarations.utils.isCompanion
+import org.jetbrains.kotlin.fir.expressions.FirExpression
+import org.jetbrains.kotlin.fir.expressions.FirResolvedQualifier
+import org.jetbrains.kotlin.fir.expressions.FirThisReceiverExpression
+import org.jetbrains.kotlin.fir.resolve.isSubclassOf
+import org.jetbrains.kotlin.fir.resolve.toRegularClassSymbol
+import org.jetbrains.kotlin.fir.types.resolvedType
+import org.jetbrains.kotlin.name.JvmStandardClassIds
 import org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess
 import org.jetbrains.kotlin.fir.declarations.utils.isConst
 import org.jetbrains.kotlin.fir.declarations.utils.isLocal
@@ -123,8 +133,13 @@ private fun FirClassSymbol<*>.finalDataMemberViolation(context: CheckerContext):
  * Whether this function is the `Any` member called [name]. Matched by its full signature, which
  * a resolved class allows: a superclass may be a Java one, where nothing says `override` — and
  * where the parameter of `equals` is the flexible `Any!`, and not `Any?`.
+ *
+ * The full signature is more than the value parameters: a member extension (`fun Int.toString()`),
+ * or an overload with context parameters, shares the name and their number without overriding
+ * anything — and, being final by default, would be reported as the final member.
  */
 private fun FirNamedFunctionSymbol.isDataMember(name: Name, session: FirSession): Boolean {
+    if (receiverParameterSymbol != null || contextParameterSymbols.isNotEmpty()) return false
     val parameters = valueParameterSymbols
     if (name != EQUALS_NAME) return parameters.isEmpty()
     val type = parameters.singleOrNull()?.resolvedReturnType?.fullyExpandedType(session)
@@ -151,19 +166,7 @@ private fun FirClassSymbol<*>.inaccessibleDefaultViolation(session: FirSession):
         val default = parameter.fir.defaultValue ?: return@forEach
         val finder = InaccessibleReferenceFinder(session, builderPackage = classId.packageFqName)
         default.accept(finder)
-        finder.found?.let { symbol ->
-            val visibility = when (symbol.visibility) {
-                Visibilities.Private, Visibilities.PrivateToThis -> "private"
-                JavaVisibilities.PackageVisibility -> "package-private"
-                else -> "protected"
-            }
-            val declaringClass = symbol.containingClassLookupTag()?.classId?.shortClassName
-            // a constructor has no name of its own to print, only `<init>`
-            val reference = if (symbol is FirConstructorSymbol) {
-                "the constructor of '$declaringClass'"
-            } else "'${symbol.name}'"
-            // a Java declaration has no `internal` to be made
-            val remedy = if (symbol.visibility in JAVA_VISIBILITIES) "public" else "internal"
+        finder.found?.let { (visibility, reference, remedy) ->
             return "'@DataApi' does not support a default value referring to a " +
                 "'$visibility' declaration, but the default of '${parameter.name}' refers to " +
                 "$reference — the builder evaluates the default from a file of its own; " +
@@ -179,6 +182,13 @@ private val JAVA_VISIBILITIES = setOf(
     JavaVisibilities.ProtectedStaticVisibility
 )
 
+/** What a default refers to and cannot: how it is hidden, what it is, and what would unhide it. */
+private data class InaccessibleReference(
+    val visibility: String,
+    val reference: String,
+    val remedy: String
+)
+
 /**
  * Finds the first reference a file of [builderPackage] other than the one declaring it cannot
  * make.
@@ -188,27 +198,56 @@ private class InaccessibleReferenceFinder(
     private val builderPackage: FqName
 ) : FirVisitorVoid() {
 
-    var found: FirCallableSymbol<*>? = null
+    var found: InaccessibleReference? = null
+
+    // the anonymous objects and local classes the default declares, around the element visited
+    private val declaredClasses = ArrayDeque<FirClassSymbol<*>>()
 
     override fun visitElement(element: FirElement) {
         if (found != null) return
         if (element is FirResolvable) {
             val symbol = element.calleeReference.toResolvedCallableSymbol()
-            if (symbol != null && symbol.isInaccessible()) {
-                found = symbol
-                return
+            if (symbol != null) {
+                // read with no instance to read it from, the receiver being there in name only
+                if (symbol.isReadStatically()) return
+                if (symbol.isInaccessible()) {
+                    found = symbol.inaccessibleReference()
+                    return
+                }
             }
         }
-        element.acceptChildren(this)
+        if (element is FirExpression && element.isPrivateCompanion()) return
+        if (element is FirClass) {
+            declaredClasses.addLast(element.symbol)
+            element.acceptChildren(this)
+            declaredClasses.removeLast()
+        } else {
+            element.acceptChildren(this)
+        }
     }
 
     // decided by what *is* within reach rather than by a list of what is not: Java has
     // visibilities of its own, and one this did not think of should be reported, not crash
     private fun FirCallableSymbol<*>.isInaccessible(): Boolean = when (visibility) {
         Visibilities.Public, Visibilities.Internal, Visibilities.Local -> false
+        Visibilities.Protected -> !isInheritedByTheDefault()
         // the builder is no subclass, so of Java's `protected` it only has the package half
-        in JAVA_VISIBILITIES -> callableId?.packageName != builderPackage
-        else -> !(this is FirPropertySymbol && isConst) && !isDeclaredByTheDefault()
+        JavaVisibilities.PackageVisibility -> callableId?.packageName != builderPackage
+        in JAVA_VISIBILITIES ->
+            callableId?.packageName != builderPackage && !isInheritedByTheDefault()
+        else -> !isDeclaredByTheDefault()
+    }
+
+    /**
+     * A `const`, inlined into the expression before reach is a question, or a `@JvmField`, a
+     * static field of the class the companion belongs to.
+     */
+    private fun FirCallableSymbol<*>.isReadStatically(): Boolean {
+        if (this !is FirPropertySymbol) return false
+        val jvmField = JvmStandardClassIds.Annotations.JvmField
+        // the annotation is the field's, which is where the compiler files it
+        return isConst || hasAnnotation(jvmField, session) ||
+            backingFieldSymbol?.hasAnnotation(jvmField, session) == true
     }
 
     /**
@@ -217,5 +256,59 @@ private class InaccessibleReferenceFinder(
      */
     private fun FirCallableSymbol<*>.isDeclaredByTheDefault(): Boolean =
         containingClassLookupTag()?.toSymbol(session)?.isLocal == true
+
+    /**
+     * A `protected` member referred to from inside an anonymous object or a local class that
+     * extends the class declaring it — the constructor that object calls as its supertype's,
+     * first of all. The object is copied into the builder's file whole, and is as much of a
+     * subclass there.
+     */
+    private fun FirCallableSymbol<*>.isInheritedByTheDefault(): Boolean {
+        val owner = containingClassLookupTag() ?: return false
+        return declaredClasses.any {
+            it.isSubclassOf(owner, session, isStrict = true, lookupInterfaces = true)
+        }
+    }
+
+    private fun FirCallableSymbol<*>.inaccessibleReference(): InaccessibleReference {
+        val declaringClass = containingClassLookupTag()?.classId?.shortClassName
+        return InaccessibleReference(
+            visibility = when (visibility) {
+                Visibilities.Private, Visibilities.PrivateToThis -> "private"
+                JavaVisibilities.PackageVisibility -> "package-private"
+                else -> "protected"
+            },
+            // a constructor has no name of its own to print, only `<init>`
+            reference = if (this is FirConstructorSymbol) {
+                "the constructor of '$declaringClass'"
+            } else "'$name'",
+            // a Java declaration has no `internal` to be made
+            remedy = if (visibility in JAVA_VISIBILITIES) "public" else "internal"
+        )
+    }
+
+    /**
+     * Whether this expression is the instance of a `private` companion object, named or implied
+     * as a receiver — reporting it when it is.
+     *
+     * The members of such a companion may well be public, and still none of them is within
+     * reach: the instance is held in a private static field of the class the companion belongs
+     * to, on the JVM, so that reading it from another file takes the very accessor a private
+     * member does. A `protected` companion is no such problem, nor is a private `object` or
+     * class that is not a companion, whose instance is its own to hold.
+     */
+    private fun FirExpression.isPrivateCompanion(): Boolean {
+        if (this !is FirResolvedQualifier && this !is FirThisReceiverExpression) return false
+        val companion = resolvedType.toRegularClassSymbol(session) ?: return false
+        if (!companion.isCompanion || companion.isLocal) return false
+        if (companion.visibility != Visibilities.Private) return false
+        val owner = companion.classId.outerClassId?.shortClassName
+        found = InaccessibleReference(
+            visibility = "private",
+            reference = "the companion object of '$owner'",
+            remedy = "internal"
+        )
+        return true
+    }
 
 }

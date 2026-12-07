@@ -1100,15 +1100,19 @@ class DataApiProcessorTest {
 
     @Test
     fun `should generate only for the classes of the common source set it is told about`() {
-        // given: the snippet is compiled from a directory called `sources`
+        // given
         val code = """
             @DataApi
             class Person(val name: String)
         """.trimIndent()
 
         // when
-        val inCommonMain = process(code, commonMain = "elsewhere${File.pathSeparator}sources")
-        val outsideCommonMain = process(code, commonMain = "src/commonMain/kotlin")
+        val inCommonMain = process(code) { sources -> listOf(File("/else where"), sources) }
+        // neither a directory merely starting like the one of the snippet, nor one inside it,
+        // nor one of its name somewhere else
+        val outsideCommonMain = process(code) { sources ->
+            listOf(File("${sources.path}-jvm"), sources.resolve("jvm"), File("/sources"))
+        }
 
         // then
         assert(inCommonMain.generated.keys == setOf("PersonBuilder.kt"))

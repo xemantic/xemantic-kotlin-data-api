@@ -325,6 +325,32 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a default value reading a public member of a private companion`() {
+        // given: nothing about the member is hidden, and still the builder cannot reach it — the
+        // instance of a private companion is held in a private field of the class
+        // when
+        val result = compile(
+            """
+            @DataApi class Config(val timeout: Int = DEFAULT_TIMEOUT) {
+                private companion object {
+                    val DEFAULT_TIMEOUT = 30
+                }
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a 'private' " +
+                    "declaration, but the default of 'timeout' refers to the companion object " +
+                    "of 'Config' — the builder evaluates the default from a file of its own; " +
+                    "make the companion object of 'Config' internal"
+            )
+        }
+    }
+
+    @Test
     fun `should name the class of a private constructor a default value calls`() {
         // given: a constructor has no name of its own to be told apart by
         // when

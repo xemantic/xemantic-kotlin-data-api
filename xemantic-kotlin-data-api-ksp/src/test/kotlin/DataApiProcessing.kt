@@ -24,6 +24,8 @@ import com.tschuchort.compiletesting.useKsp2
 import org.intellij.lang.annotations.Language
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.URLEncoder
 
 /**
  * Runs the processor over a source snippet, in this JVM, and returns what it generated.
@@ -37,7 +39,8 @@ internal fun process(
     @Language("kotlin") code: String,
     explicitApi: Boolean = false,
     fileAnnotations: String = "",
-    commonMain: String? = null
+    // given the directory the snippet is compiled from
+    commonMain: ((sources: File) -> List<File>)? = null
 ): DataApiProcessing {
     val messages = ByteArrayOutputStream()
     val compilation = KotlinCompilation().apply {
@@ -48,7 +51,10 @@ internal fun process(
         configureKsp {
             symbolProcessorProviders += DataApiProcessorProvider()
             if (explicitApi) processorOptions[EXPLICIT_API_OPTION] = "true"
-            if (commonMain != null) processorOptions[COMMON_MAIN_OPTION] = commonMain
+            if (commonMain != null) {
+                processorOptions[COMMON_MAIN_OPTION] = commonMain(workingDir.resolve("sources"))
+                    .joinToString(":") { URLEncoder.encode(it.absolutePath, Charsets.UTF_8) }
+            }
         }
         messageOutputStream = messages
     }

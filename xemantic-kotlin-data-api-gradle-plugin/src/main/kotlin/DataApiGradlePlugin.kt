@@ -19,6 +19,8 @@ package com.xemantic.kotlin.data.api.gradle
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Input
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode
 import org.jetbrains.kotlin.gradle.dsl.KotlinBaseExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
@@ -30,6 +32,7 @@ import org.jetbrains.kotlin.gradle.plugin.SubpluginArtifact
 import org.jetbrains.kotlin.gradle.plugin.SubpluginOption
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import java.io.File
+import java.net.URLEncoder
 
 private const val GROUP = "com.xemantic.kotlin"
 private const val COMPILER_PLUGIN_ARTIFACT = "xemantic-kotlin-data-api-compiler-plugin"
@@ -42,7 +45,8 @@ private const val KSP_PLUGIN_ID = "com.google.devtools.ksp"
 
 private const val KSP_EXTENSION_NAME = "ksp"
 
-// both must match the options the symbol processor reads, its own constants of the same names
+// both must match the options the symbol processor reads, its own constants of the same names;
+// the second holds the absolute directories of commonMain, each URL-encoded, separated by ':'
 private const val EXPLICIT_API_OPTION = "com.xemantic.kotlin.data.api.explicitApi"
 private const val COMMON_MAIN_OPTION = "com.xemantic.kotlin.data.api.commonMain"
 
@@ -182,27 +186,57 @@ private fun Project.wireExplicitApi() {
  * `commonMain` — from where a class of the target is an unresolved reference in a file its
  * author cannot edit. Left alone instead, such a class is reported by the compiler plugin as
  * having no builder, which is what happens to it with several targets.
- *
- * A directory of the project is named relative to it: an absolute path among the inputs of a
- * KSP task would be a build cache miss on every other checkout.
  */
 private fun Project.wireCommonMain() {
-    kspArgument(
-        COMMON_MAIN_OPTION,
-        provider {
-            (extensions.findByName("kotlin") as? KotlinSourceSetContainer)
-                ?.sourceSets
-                ?.findByName("commonMain")
-                ?.kotlin
-                ?.srcDirs
-                .orEmpty()
-                .joinToString(File.pathSeparator) { directory ->
-                    if (directory.startsWith(projectDir)) {
-                        directory.relativeTo(projectDir).invariantSeparatorsPath
-                    } else directory.absolutePath
-                }
+    val directories = provider {
+        (extensions.findByName("kotlin") as? KotlinSourceSetContainer)
+            ?.sourceSets
+            ?.findByName("commonMain")
+            ?.kotlin
+            ?.srcDirs
+            .orEmpty()
+            .toList()
+    }
+    val ksp = extensions.getByName(KSP_EXTENSION_NAME)
+    ksp.javaClass
+        .getMethod("arg", CommandLineArgumentProvider::class.java)
+        .invoke(ksp, CommonMainArgument(directories, projectDir))
+}
+
+/**
+ * The directories of `commonMain`, handed to the symbol processor as the absolute paths it
+ * compares the files it is given against — anything less is a guess: a directory matched by its
+ * path relative to the project is also found in the middle of an unrelated path, that of another
+ * source set or of the checkout itself.
+ *
+ * Which is why this is an argument *provider* and not an option like the other: an absolute path
+ * among the inputs of a KSP task would be a build cache miss on every other checkout, and here
+ * the argument is no input at all, the task being told the [locations] instead.
+ */
+internal class CommonMainArgument(
+    private val directories: Provider<List<File>>,
+    private val projectDirectory: File
+) : CommandLineArgumentProvider {
+
+    /** Where the directories are, relative to the project wherever they are inside it. */
+    @get:Input
+    val locations: Provider<List<String>> = directories.map { directories ->
+        directories.map {
+            if (it.startsWith(projectDirectory)) {
+                it.relativeTo(projectDirectory).invariantSeparatorsPath
+            } else it.absolutePath
         }
-    )
+    }
+
+    // KSP takes an argument only as `name=value` with no whitespace in either, which a path is
+    // free to contain — so each is encoded, leaving ':' to separate them as a bonus
+    override fun asArguments(): Iterable<String> {
+        val paths = directories.get().map { URLEncoder.encode(it.absolutePath, Charsets.UTF_8) }
+        return if (paths.isEmpty()) emptyList() else {
+            listOf("$COMMON_MAIN_OPTION=${paths.joinToString(":")}")
+        }
+    }
+
 }
 
 private fun Project.wireSymbolProcessor() {
@@ -210,12 +244,17 @@ private fun Project.wireSymbolProcessor() {
     val processor = artifact(SYMBOL_PROCESSOR_ARTIFACT)
     if (!pluginManager.hasPlugin(KOTLIN_MPP_PLUGIN_ID)) {
         dependencies.add("ksp", processor)
-        // the tests may well declare `@DataApi` classes of their own, and `ksp` alone does not
-        // reach them, whatever KSP says about handing it to every compilation: without this the
-        // test compilation reports each of them as having no builder. Lazily: when KSP creates
-        // the configuration is its own business
-        configurations.matching { it.name == "kspTest" }.configureEach {
-            it.dependencies.add(dependencies.create(processor))
+        // any other source set may well declare `@DataApi` classes of its own — the tests, test
+        // fixtures, another test suite, an Android variant — and `ksp` alone does not reach
+        // them, whatever KSP says about handing it to every compilation: without this, such a
+        // compilation reports each of them as having no builder. KSP names a configuration
+        // after each source set, and when it creates one is its own business — hence lazily
+        val sourceSets = (extensions.findByName("kotlin") as? KotlinSourceSetContainer)?.sourceSets
+        sourceSets?.configureEach { sourceSet ->
+            val name = "ksp" + sourceSet.name.replaceFirstChar(Char::uppercase)
+            configurations.matching { it.name == name }.configureEach {
+                it.dependencies.add(dependencies.create(processor))
+            }
         }
         return
     }
