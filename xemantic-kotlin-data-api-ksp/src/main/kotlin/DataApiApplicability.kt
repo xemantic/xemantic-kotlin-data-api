@@ -22,6 +22,7 @@ import com.google.devtools.ksp.symbol.ClassKind
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.Modifier
 import com.google.devtools.ksp.symbol.Variance
 import com.google.devtools.ksp.symbol.Visibility
@@ -106,13 +107,13 @@ internal fun KSClassDeclaration.dataApiViolation(
     val constructor = primaryConstructor
         ?: return "'@DataApi' requires a primary constructor, which '$name' does not declare"
 
-    // the generated `build()` is the one caller of this constructor, from a file of its own
-    constructor.getVisibility().let { visibility ->
-        if (visibility !in ASSIGNABLE_VISIBILITIES) {
-            return "'@DataApi' requires a primary constructor its generated builder can call, " +
-                "but the one of '$name' is declared '${visibility.name.lowercase()}' — drop " +
-                "the modifier, the constructor is made 'internal' anyway"
-        }
+    // the generated `build()` is the one caller of this constructor, from a file of its own,
+    // which a private one is out of reach of — unlike a protected one, the builder being a
+    // class of the same package, which is as far as the JVM's `protected` reaches
+    if (constructor.getVisibility() == Visibility.PRIVATE) {
+        return "'@DataApi' requires a primary constructor its generated builder can call, " +
+            "but the one of '$name' is declared 'private' — drop the modifier, the " +
+            "constructor is made 'internal' anyway"
     }
 
     val propertyVisibilities = getAllProperties()
@@ -173,9 +174,15 @@ internal fun KSDeclaration.isOutOfReach(): Boolean =
         it.getVisibility() in setOf(Visibility.PRIVATE, Visibility.PROTECTED, Visibility.LOCAL)
     }
 
-internal fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean =
-    shortName.asString() == qualifiedName.substringAfterLast('.') &&
-        annotationType.resolve().declaration.qualifiedName?.asString() == qualifiedName
+/**
+ * Whether this is the annotation called [qualifiedName], however it is written: [shortName] is
+ * the name as spelled in source, which an import alias or a type alias makes any other.
+ */
+internal fun KSAnnotation.isAnnotation(qualifiedName: String): Boolean {
+    var declaration = annotationType.resolve().declaration
+    while (declaration is KSTypeAlias) declaration = declaration.type.resolve().declaration
+    return declaration.qualifiedName?.asString() == qualifiedName
+}
 
 /** The name of this class within its package, `Outer.Inner` for a nested one. */
 internal val KSClassDeclaration.relativeName: String

@@ -1001,6 +1001,35 @@ class DataApiProcessorTest {
     }
 
     @Test
+    fun `should carry an opt-in written under another name onto everything it generates`() {
+        // given: an import alias makes the name an annotation is written with one that says
+        // nothing about what it is
+        // when
+        val processing = process(
+            """
+            import kotlin.OptIn as Allowing
+            import kotlin.RequiresOptIn as Experimental
+            
+            @Experimental
+            annotation class ExperimentalId
+            
+            @ExperimentalId
+            class UserId(val value: String)
+            
+            @Allowing(ExperimentalId::class)
+            @DataApi
+            class User(val id: UserId)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert(
+            processing.file.lines().count { it == "@OptIn(ExperimentalId::class)" } == 3
+        )
+    }
+
+    @Test
     fun `should opt in where the package declares an OptIn of its own`() {
         // given: a class of the generated file's package beats a default import, and would
         // be what the opt-ins of the generated file resolve to

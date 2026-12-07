@@ -227,6 +227,125 @@ class DataApiCrossFileTest {
     }
 
     @Test
+    fun `should evaluate a default calling a protected member inherited through a generic class of another package`() {
+        // given: the member is declared in the builder's package, and reaches the class through
+        // a generic one of another package, which hands it out as a substituted copy of its own
+        val config = SourceFile.kotlin(
+            "Node.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApi
+            
+            open class Base<T> {
+                protected fun weight(): Int = 5
+                protected fun item(): T? = null
+            }
+            
+            @DataApi
+            class Node(
+                val parent: Node? = null,
+                val weight: Int = parent?.weight() ?: 2,
+                val item: String = parent?.item() ?: "none"
+            ) : other.Middle<String>()
+            """.trimIndent()
+        )
+        val middle = SourceFile.kotlin(
+            "Middle.kt",
+            """
+            package other
+            
+            open class Middle<T> : sample.Base<T>()
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "NodeBuilder.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            @DataApiBuilder
+            class NodeBuilder {
+                var parent: Node? = null
+                var weight: Int? = null
+                var item: String? = null
+                internal fun build(): Node = generatedByCompilerPlugin()
+            }
+            
+            object Runner {
+                @JvmStatic fun weight(): Int = NodeBuilder().apply {
+                    parent = NodeBuilder().build()
+                }.build().run { weight + item.length }
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, middle, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val weight = result.classLoader.loadClass("sample.Runner").getMethod("weight").invoke(null)
+        assert(weight == 9)
+    }
+
+    @Test
+    fun `should call a protected primary constructor from the builder's file`() {
+        // given: Kotlin's `protected` is the JVM's, which reaches the package, and the builder
+        // is always a class of the package of the one it builds
+        val config = SourceFile.kotlin(
+            "Token.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApi
+            
+            @DataApi
+            class Token protected constructor(val value: String)
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "TokenBuilder.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            @DataApiBuilder
+            class TokenBuilder {
+                var value: String? = null
+                internal fun build(): Token = generatedByCompilerPlugin()
+            }
+            
+            object Runner {
+                @JvmStatic fun value(): String = TokenBuilder().apply {
+                    value = "abc"
+                }.build().value
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(config, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val value = result.classLoader.loadClass("sample.Runner").getMethod("value").invoke(null)
+        assert(value == "abc")
+    }
+
+    @Test
     fun `should evaluate a default declaring a private member from the builder's file`() {
         // given: the member belongs to an anonymous object the default declares itself, which
         // is copied into `build()` whole — nothing of it stays behind in the file of the class

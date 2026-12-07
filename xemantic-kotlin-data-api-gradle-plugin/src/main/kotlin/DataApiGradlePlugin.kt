@@ -322,8 +322,7 @@ private fun Project.wireSingleTarget(processor: String) {
             "The '$DATA_API_PLUGIN_ID' plugin does not support a multiplatform project whose " +
                 "only target is Android, which project '$path' is: the builder DSL is " +
                 "generated in a single pass over 'commonMain', and KSP makes none for such " +
-                "a project — declare another target next to it, or apply the " +
-                "'$KOTLIN_ANDROID_PLUGIN_ID' plugin instead of '$KOTLIN_MPP_PLUGIN_ID'"
+                "a project — declare another target next to it"
         }
     }
     fun String.capitalized() = replaceFirstChar(Char::uppercase)

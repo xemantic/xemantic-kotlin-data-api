@@ -216,7 +216,10 @@ private class InaccessibleReferenceFinder(
     override fun visitElement(element: FirElement) {
         if (found != null) return
         if (element is FirResolvable) {
-            val symbol = element.calleeReference.toResolvedCallableSymbol()
+            // a member inherited from a generic class is a substituted copy filed under the
+            // class inheriting it, and under that class's package: reach is a question of the
+            // declaration the copy stands for
+            val symbol = element.calleeReference.toResolvedCallableSymbol()?.unwrapFakeOverrides()
             if (symbol != null) {
                 // read, a constant is inlined into the expression before reach is a question,
                 // and nothing is left of the access but a receiver that is more than a name,
@@ -256,7 +259,8 @@ private class InaccessibleReferenceFinder(
                 is FirVariableAssignment -> element.unwrapLValue()?.calleeReference
                 else -> (element as FirCallableReferenceAccess).calleeReference
             }
-            val property = reference?.toResolvedCallableSymbol() as? FirPropertySymbol
+            val property = (reference?.toResolvedCallableSymbol() as? FirPropertySymbol)
+                ?.unwrapFakeOverrides()
             val setter = property?.setterSymbol?.visibility
             if (setter != null && property.isInaccessible(setter)) {
                 found = property.inaccessibleReference(setter, setter = true)

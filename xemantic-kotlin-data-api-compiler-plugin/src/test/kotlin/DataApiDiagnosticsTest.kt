@@ -615,6 +615,43 @@ class DataApiDiagnosticsTest {
     }
 
     @Test
+    fun `should reject a default value calling a protected member of a generic class of another package`() {
+        // given: a generic superclass hands its members out as substituted copies, which are
+        // filed under the class inheriting them — and under its package, the builder's own
+        // when
+        val result = compile(
+            """
+            @DataApi class Leaf(
+                val parent: Leaf? = null,
+                val item: Int? = parent?.current()
+            ) : base.GenericBase<Int>()
+            """.trimIndent(),
+            others = listOf(
+                SourceFile.kotlin(
+                    "GenericBase.kt",
+                    """
+                    package base
+                    
+                    open class GenericBase<T> {
+                        protected fun current(): T? = null
+                    }
+                    """.trimIndent()
+                )
+            )
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a default value referring to a " +
+                    "'protected' declaration, but the default of 'item' refers to 'current' — " +
+                    "the builder evaluates the default from a file of its own; make " +
+                    "'current' internal"
+            )
+        }
+    }
+
+    @Test
     fun `should reject a class inheriting a final equals from a Java class`() {
         // when
         val result = compile(

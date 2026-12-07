@@ -401,7 +401,7 @@ In particular the class must not be:
 
 In a multiplatform project a `@DataApi` class has to live in `commonMain`: the builders are generated in a single pass over the common code, and a class declared in another source set is reported as having none.
 In a JVM or Android project every source set can declare `@DataApi` classes of its own — the tests, test fixtures, another test suite.
-A multiplatform project whose only target is Android is not supported, KSP having no single pass over its common code to generate the builders in: declare another target next to it, or apply the Kotlin `android` plugin instead of `multiplatform`.
+A multiplatform project whose only target is Android is not supported, KSP having no single pass over its common code to generate the builders in: declare another target next to it.
 
 In a multiplatform project with several targets the generated builders are part of `commonMain`, and every task reading that source set has to run after the one generating them.
 The plugin arranges that for the compilations, the sources jars and Dokka; a task of another plugin reading the sources — a linter, typically — fails with "uses this output of task ':kspCommonMainKotlinMetadata' without declaring an explicit or implicit dependency", and has to be told:

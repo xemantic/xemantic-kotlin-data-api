@@ -136,6 +136,23 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should accept a protected primary constructor`() {
+        // given: the builder is a class of the same package, which is as far as the JVM's
+        // `protected` reaches
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Token protected constructor(val value: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.errors.isEmpty())
+        assert("TokenBuilder.kt" in processing.generated)
+    }
+
+    @Test
     fun `should reject a nested class whose enclosing class declares no companion object`() {
         // when
         val processing = process(
