@@ -85,6 +85,39 @@ class DataApiGradlePluginTest {
     }
 
     @Test
+    fun `should pick up an edited default value in an incremental build`() {
+        // given: the default is evaluated by the class, whose file is the one that changes,
+        // and not by the builder, which incremental compilation leaves as it was
+        val project = jvmProject().apply {
+            file("src/main/kotlin/Person.kt", person(age = 1))
+            file("src/main/kotlin/Main.kt", MAIN_WITH_DEFAULTS)
+        }
+        project.build("run")
+        project.file("src/main/kotlin/Person.kt", person(age = 2))
+
+        // when
+        val result = project.build("run")
+
+        // then
+        assert("Person(name=Alice, age=2)" in result.output)
+    }
+
+    @Test
+    fun `should build incrementally once a class joins a package`() {
+        // given: the builder of the new class brings a top-level `copy`, which has the
+        // builders already in the package recompiled without the classes they build
+        val project = jvmProject().apply { file("src/main/kotlin/Person.kt", person(age = 1)) }
+        project.build("run")
+        project.file("src/main/kotlin/Local.kt", LOCAL)
+
+        // when
+        val result = project.build("run")
+
+        // then
+        assert("Person(name=Alice, age=42)" in result.output)
+    }
+
+    @Test
     fun `should generate the DSL in a JVM project in explicit API mode`() {
         // given
         // explicit API mode is the one setting the processor has to be told about, generating
@@ -426,6 +459,23 @@ private const val PERSON = """
      */
     @DataApi
     public class Person(public val name: String, public val age: Int? = null)
+""".trimIndent()
+
+private fun person(age: Int) = """
+    package sample
+    
+    import com.xemantic.kotlin.data.api.DataApi
+    
+    @DataApi
+    public class Person(public val name: String, public val age: Int? = $age)
+""".trimIndent()
+
+private const val MAIN_WITH_DEFAULTS = """
+    package sample
+    
+    public fun main() {
+        println(Person { name = "Alice" })
+    }
 """.trimIndent()
 
 private const val MAIN = """

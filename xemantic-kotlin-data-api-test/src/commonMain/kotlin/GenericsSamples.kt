@@ -48,3 +48,14 @@ class Page<T>(
 class Box<T : Any?>(
     val value: T
 )
+
+/**
+ * A generic `@DataApi` class whose type parameter is bounded by a non-null type, and so can never
+ * be instantiated with a nullable one: unlike [Box]'s, a property typed by it has no `null` to
+ * hold, assigned or not.
+ */
+@DataApi
+class Span<T : Comparable<T>>(
+    val low: T,
+    val high: T = low
+)

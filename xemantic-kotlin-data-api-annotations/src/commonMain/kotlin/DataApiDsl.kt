@@ -17,13 +17,13 @@
 package com.xemantic.kotlin.data.api
 
 /**
- * The [DslMarker] carried by every `Builder` the compiler plugin synthesizes for a [DataApi] class.
+ * The [DslMarker] carried by every builder the symbol processor generates for a [DataApi] class.
  *
  * It confines each builder DSL block to its own receiver, so that in a nested block an assignment
  * that does not resolve on the inner builder fails to compile instead of silently falling through
  * to the enclosing builder and mutating the outer object.
  *
- * Applied by the compiler plugin; there is no reason to use it directly.
+ * Applied by the symbol processor; there is no reason to use it directly.
  */
 @DslMarker
 @Target(AnnotationTarget.CLASS, AnnotationTarget.TYPE)

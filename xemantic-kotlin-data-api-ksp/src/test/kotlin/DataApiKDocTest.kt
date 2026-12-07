@@ -152,7 +152,7 @@ class DataApiKDocTest {
             have(
                 description == """
                     A server configuration.
-
+                    
                     Documented through prose referring to [host] and [port]
                     with no per-property tags at all.
                 """.trimIndent()
@@ -225,7 +225,7 @@ class DataApiKDocTest {
         assert(
             doc == """
                 Multi-line inline doc.
-
+                
                 With a second paragraph and a [link].
             """.trimIndent()
         )
@@ -237,7 +237,7 @@ class DataApiKDocTest {
         val rendered = renderKDoc(
             text = """
                 the person's full name.
-
+                
                 Assigned by the caller.
             """.trimIndent(),
             indent = "    "

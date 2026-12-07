@@ -145,7 +145,9 @@ internal fun generatedDataMemberNames(classSymbol: FirClassSymbol<*>): Set<Name>
  * only way to declare the `equals(Any?)`/`hashCode()`/`toString()` that these generated members
  * would clash with, while an unrelated overload such as `fun equals(other: Money): Boolean` —
  * which does *not* override `Any.equals`, and would leave the class with identity equality if it
- * were mistaken for one — cannot carry it. Reading the modifier also keeps this free of any type
+ * were mistaken for one — cannot carry it, unless it overrides an `equals` an interface declares
+ * that way. That one case is mistaken for `Any`'s here, and rejected by the checker, which has
+ * the resolved type to tell — see `typedEqualsViolation`. Reading the modifier also keeps this free of any type
  * access, which the phase this can be called from — as early as supertype resolution — does not
  * allow; matching the parameter type by name instead would miss a type alias for `Any?` and would
  * falsely match an unrelated user type called `Any`.

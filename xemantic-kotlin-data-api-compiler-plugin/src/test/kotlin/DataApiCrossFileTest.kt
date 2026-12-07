@@ -31,6 +31,9 @@ import kotlin.test.Test
  * declaration, above all — passes in a single-file snippet and says nothing about this one, so
  * what the builder is allowed to reach is tested here, with the builder written out by hand in
  * the shape the symbol processor emits.
+ *
+ * A default value is not among the things the builder has to reach: it is evaluated by a
+ * constructor of the class, in the class's own file, so it may refer to anything that file can.
  */
 class DataApiCrossFileTest {
 
@@ -594,6 +597,78 @@ class DataApiCrossFileTest {
         assert(result.exitCode == KotlinCompilation.ExitCode.OK)
         val range = result.classLoader.loadClass("sample.Runner").getMethod("range").invoke(null)
         assert(range == 8)
+    }
+
+    @Test
+    fun `should evaluate a default referring to the private declarations of its file`() {
+        // given: a private function, the members of a private companion, one of them referred
+        // to rather than called, and a private setter — none of which the builder's file
+        // could reach, and all of which the class's own constructor evaluates; and a property
+        // named like the last parameter of that constructor
+        val ticket = SourceFile.kotlin(
+            "Ticket.kt",
+            """
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApi
+            
+            private fun prefix() = "T"
+            
+            var next = 0
+                private set
+            
+            @DataApi
+            class Ticket(
+                val label: String = prefix(),
+                val limit: Int = limit(),
+                val size: () -> Int = ::SIZE,
+                val id: Int = run { next += 1; next },
+                val marker: String? = "m"
+            ) {
+                private companion object {
+                    const val SIZE = 4
+                    fun limit() = 7
+                }
+            }
+            """.trimIndent()
+        )
+        val builder = SourceFile.kotlin(
+            "TicketBuilder.kt",
+            $$"""
+            package sample
+            
+            import com.xemantic.kotlin.data.api.DataApiBuilder
+            import com.xemantic.kotlin.data.api.generatedByCompilerPlugin
+            
+            @DataApiBuilder
+            class TicketBuilder {
+                var label: String? = null
+                var limit: Int? = null
+                var size: (() -> Int)? = null
+                var id: Int? = null
+                var marker: String? = null
+                internal fun build(): Ticket = generatedByCompilerPlugin()
+            }
+            
+            object Runner {
+                @JvmStatic fun render(): String = TicketBuilder().build().run {
+                    "$label$limit${size()}$id$marker"
+                }
+            }
+            """.trimIndent()
+        )
+
+        // when
+        val result = KotlinCompilation().apply {
+            sources = listOf(ticket, builder)
+            compilerPluginRegistrars = listOf(DataApiCompilerPluginRegistrar())
+            inheritClassPath = true
+        }.compile()
+
+        // then
+        assert(result.exitCode == KotlinCompilation.ExitCode.OK)
+        val rendered = result.classLoader.loadClass("sample.Runner").getMethod("render").invoke(null)
+        assert(rendered == "T741m")
     }
 
 }

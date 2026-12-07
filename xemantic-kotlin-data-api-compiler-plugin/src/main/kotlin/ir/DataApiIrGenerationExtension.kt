@@ -18,6 +18,8 @@ package com.xemantic.kotlin.data.api.compiler.ir
 
 import com.xemantic.kotlin.data.api.compiler.DATA_API_ANNOTATION_FQ_NAME
 import com.xemantic.kotlin.data.api.compiler.DATA_API_BUILDER_ANNOTATION_FQ_NAME
+import com.xemantic.kotlin.data.api.compiler.DATA_API_CONSTRUCTOR_MARKER_CLASS_ID
+import com.xemantic.kotlin.data.api.compiler.DATA_API_CONSTRUCTOR_MARKER_FQ_NAME
 import com.xemantic.kotlin.data.api.compiler.GENERATED_BY_COMPILER_PLUGIN_FQ_NAME
 import com.xemantic.kotlin.data.api.compiler.DataApiPluginKey
 import com.xemantic.kotlin.data.api.compiler.assignedFlagName
@@ -29,11 +31,14 @@ import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.ObsoleteDescriptorBasedAPI
 import org.jetbrains.kotlin.ir.builders.IrBlockBodyBuilder
 import org.jetbrains.kotlin.ir.builders.declarations.addBackingField
+import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
+import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.addProperty
 import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irCallConstructor
 import org.jetbrains.kotlin.ir.builders.irConcat
+import org.jetbrains.kotlin.ir.builders.irDelegatingConstructorCall
 import org.jetbrains.kotlin.ir.builders.irEquals
 import org.jetbrains.kotlin.ir.builders.irEqualsNull
 import org.jetbrains.kotlin.ir.builders.irExprBody
@@ -43,6 +48,7 @@ import org.jetbrains.kotlin.ir.builders.irGetField
 import org.jetbrains.kotlin.ir.builders.irIfThen
 import org.jetbrains.kotlin.ir.builders.irImplicitCast
 import org.jetbrains.kotlin.ir.builders.irIfThenElse
+import org.jetbrains.kotlin.ir.builders.irNull
 import org.jetbrains.kotlin.ir.builders.irReturn
 import org.jetbrains.kotlin.ir.builders.irSetField
 import org.jetbrains.kotlin.ir.builders.irString
@@ -56,6 +62,7 @@ import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
@@ -65,12 +72,14 @@ import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
 import org.jetbrains.kotlin.ir.expressions.IrReturn
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.classifierOrNull
 import org.jetbrains.kotlin.ir.types.defaultType
@@ -84,11 +93,15 @@ import org.jetbrains.kotlin.ir.util.functions
 import org.jetbrains.kotlin.ir.util.hasAnnotation
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.types.makeNotNull
+import org.jetbrains.kotlin.ir.types.makeNullable
+import org.jetbrains.kotlin.ir.util.constructors
+import org.jetbrains.kotlin.ir.util.file
+import org.jetbrains.kotlin.ir.util.fileOrNull
+import org.jetbrains.kotlin.ir.util.isNullable
 import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.parentAsClass
 import org.jetbrains.kotlin.ir.util.primaryConstructor
 import org.jetbrains.kotlin.ir.util.properties
-import org.jetbrains.kotlin.ir.util.remapTypes
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.name.CallableId
@@ -110,9 +123,32 @@ class DataApiIrGenerationExtension : IrGenerationExtension {
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext
     ) {
-        moduleFragment.accept(DataApiIrVisitor(pluginContext), null)
+        val visitor = DataApiIrVisitor(pluginContext)
+        // ahead of everything else: a builder may well be visited before the class it builds,
+        // and its `build()` calls the constructor declared here
+        moduleFragment.dataApiClasses().forEach { visitor.defaultsConstructorOf(it) }
+        moduleFragment.accept(visitor, null)
     }
 
+}
+
+/** Every `@DataApi` class of this module, collected before any of them is added to. */
+private fun IrModuleFragment.dataApiClasses(): List<IrClass> {
+    val classes = mutableListOf<IrClass>()
+    accept(
+        object : IrVisitorVoid() {
+            override fun visitElement(element: IrElement) {
+                element.acceptChildren(this, null)
+            }
+
+            override fun visitClass(declaration: IrClass) {
+                if (declaration.hasAnnotation(DATA_API_ANNOTATION_FQ_NAME)) classes += declaration
+                declaration.acceptChildren(this, null)
+            }
+        },
+        null
+    )
+    return classes
 }
 
 private val BUILD_NAME = Name.identifier("build")
@@ -124,6 +160,7 @@ private val TO_STRING_NAME = Name.identifier("toString")
 private val ADD_NAME = Name.identifier("add")
 private val DATA_MEMBER_NAMES = setOf(EQUALS_NAME, HASHCODE_NAME, TO_STRING_NAME)
 private val IS_EMPTY_NAME = Name.identifier("isEmpty")
+private val MARKER_NAME = Name.identifier("marker")
 
 @OptIn(UnsafeDuringIrConstructionAPI::class, ObsoleteDescriptorBasedAPI::class)
 private class DataApiIrVisitor(
@@ -406,38 +443,163 @@ private class DataApiIrVisitor(
      * Such a property is *declared* non-null yet legitimately holds `null` whenever the caller
      * instantiates that type parameter with a nullable type, so neither its declared nullability nor
      * its value can say whether the caller supplied it. Its `$isAssigned` flag can.
+     *
+     * That is true only of a type parameter a nullable type can instantiate — an unbounded one,
+     * or one whose every bound is nullable. A `T : Any` or a `T : Comparable<T>` never holds
+     * `null`, and is a required property like any other.
      */
-    private fun isBareTypeParameter(parameter: IrValueParameter): Boolean =
-        parameter.type.classifierOrNull is IrTypeParameterSymbol &&
-            !parameter.type.isMarkedNullable()
+    private fun isBareTypeParameter(parameter: IrValueParameter): Boolean {
+        val typeParameter = (parameter.type.classifierOrNull as? IrTypeParameterSymbol)?.owner
+            ?: return false
+        return !parameter.type.isMarkedNullable() &&
+            typeParameter.superTypes.all { it.isNullable() }
+    }
+
+    /**
+     * The constructor `build()` calls for a class whose primary constructor declares default
+     * values, or `null` for a class declaring none, which is built through the primary
+     * constructor itself.
+     *
+     * A default value has to be evaluated **in the file declaring it**. A copy of the expression
+     * inlined into `build()` lives in the builder's file, and incremental compilation recompiles
+     * the two files independently: an edited default left the builder with the old expression,
+     * and a builder recompiled alone found only the stub a class loaded from binaries has for
+     * one. So the class gets a constructor of its own, e.g. for
+     * `class Person(val name: String, val greeting: String = "hi $name")`:
+     *
+     * ```
+     * internal constructor(
+     *     name: String,
+     *     greeting: String?,
+     *     greeting$isAssigned: Boolean,
+     *     marker: DataApiConstructorMarker?
+     * ) {
+     *     val greeting0 = if (greeting$isAssigned) greeting else "hi $name"
+     *     this(name, greeting0)
+     * }
+     * ```
+     *
+     * Omitting an argument is a structural property of a call, while the builder only learns at
+     * runtime which properties were assigned — hence a flag per defaulted property, and the
+     * default expressions copied here, resolved in declaration order and rewired to the values
+     * resolved before them, so that a default referring to a preceding property observes what
+     * the primary constructor would have seen. The trailing marker, always `null`, keeps the
+     * signature from clashing with a constructor the class declares.
+     *
+     * The constructor is declared in IR alone and registered as visible in metadata, which is
+     * where a builder compiled without the class's file finds it.
+     */
+    fun defaultsConstructorOf(targetClass: IrClass): IrConstructor? {
+        val primary = targetClass.primaryConstructor ?: return null
+        val parameters = primary.parameters.filter { it.kind == IrParameterKind.Regular }
+        if (parameters.none { it.defaultValue != null }) return null
+        targetClass.constructors.firstOrNull { it.isDefaultsConstructor() }?.let { return it }
+        val file = targetClass.fileOrNull ?: error(
+            "@DataApi: '${targetClass.kotlinFqName}' was compiled without the constructor its " +
+                "builder calls; rebuild the module declaring it"
+        )
+        val marker = context.finderForSource(file).findClass(DATA_API_CONSTRUCTOR_MARKER_CLASS_ID)
+            ?: error(
+                "@DataApi: '$DATA_API_CONSTRUCTOR_MARKER_CLASS_ID' is not on the classpath; " +
+                    "the xemantic-kotlin-data-api-annotations version has to match the plugin's"
+            )
+        val constructor = targetClass.addConstructor {
+            visibility = DescriptorVisibilities.INTERNAL
+            origin = IrDeclarationOrigin.GeneratedByPlugin(DataApiPluginKey)
+        }
+        val values = parameters.associateWith { parameter ->
+            constructor.addValueParameter(
+                parameter.name,
+                if (parameter.defaultValue != null) parameter.type.makeNullable() else parameter.type
+            )
+        }
+        val flags = parameters
+            .filter { it.defaultValue != null }
+            .associateWith { parameter ->
+                constructor.addValueParameter(
+                    assignedFlagName(parameter.name), context.irBuiltIns.booleanType
+                )
+            }
+        constructor.addValueParameter(MARKER_NAME, marker.defaultType.makeNullable())
+        constructor.body = DeclarationIrBuilder(context, constructor.symbol).irBlockBody {
+            val resolved = mutableMapOf<IrValueParameter, IrValueDeclaration>()
+            parameters.forEach { parameter ->
+                val value = values.getValue(parameter)
+                val default = parameter.defaultValue
+                resolved[parameter] = if (default == null) value else irTemporary(
+                    irIfThenElse(
+                        parameter.type,
+                        irGet(flags.getValue(parameter)),
+                        // `build()` has already established that an assigned value is one the
+                        // parameter takes
+                        if (parameter.type.isMarkedNullable()) irGet(value)
+                        else irImplicitCast(irGet(value), parameter.type),
+                        default.expression
+                            .deepCopyWithSymbols(constructor)
+                            .bindToResolved(resolved)
+                    ),
+                    nameHint = parameter.name.asString(),
+                    irType = parameter.type
+                )
+            }
+            +irDelegatingConstructorCall(primary).apply {
+                targetClass.typeParameters.forEachIndexed { index, typeParameter ->
+                    typeArguments[index] = typeParameter.defaultType
+                }
+                parameters.forEach { parameter ->
+                    arguments[parameter] = irGet(resolved.getValue(parameter))
+                }
+            }
+        }
+        context.metadataDeclarationRegistrar.registerConstructorAsMetadataVisible(constructor)
+        return constructor
+    }
+
+    private fun IrConstructor.isDefaultsConstructor(): Boolean =
+        parameters.lastOrNull { it.kind == IrParameterKind.Regular }?.type?.classFqName ==
+            DATA_API_CONSTRUCTOR_MARKER_FQ_NAME
+
+    /**
+     * Rewires references to the primary constructor's parameters, which a copied default
+     * expression carries over, to the values already resolved in their place.
+     */
+    private fun IrExpression.bindToResolved(
+        resolved: Map<IrValueParameter, IrValueDeclaration>
+    ): IrExpression = transform(
+        object : IrElementTransformerVoid() {
+            override fun visitGetValue(expression: IrGetValue): IrExpression {
+                val value = resolved[expression.symbol.owner as? IrValueParameter]
+                    ?: return expression
+                return IrGetValueImpl(
+                    expression.startOffset, expression.endOffset, value.type, value.symbol
+                )
+            }
+        },
+        null
+    )
 
     /**
      * `build()`: validates that every required property was set, collecting **all** missing ones
-     * into a single `IllegalArgumentException`, then resolves each property — falling back to the
-     * primary constructor's default value where the builder left one unset — and constructs the
-     * instance, e.g. for `class Person(val name: String, val age: Int?, val greeting: String = "hi $name")`:
+     * into a single `IllegalArgumentException`, then constructs the instance, e.g. for
+     * `class Person(val name: String, val age: Int?, val greeting: String = "hi $name")`:
      *
      * ```
      * fun build(): Person {
      *     val missing = mutableListOf<String>()
      *     if (name == null) missing.add("name")
+     *     if (greeting$isAssigned && greeting == null) missing.add("greeting")
      *     if (!missing.isEmpty())
      *         throw IllegalArgumentException("Cannot build Person: missing required properties $missing")
-     *     val name0 = requireNotNull(name)
-     *     val age0 = age
-     *     val greeting0 = if (greeting == null) "hi $name0" else greeting
-     *     return Person(name = name0, age = age0, greeting = greeting0)
+     *     return Person(requireNotNull(name), age, greeting, greeting$isAssigned, null)
      * }
      * ```
      *
-     * The default expression is inlined here rather than left to the constructor call — omitting an
-     * argument is a structural property of an IR call, while the builder only learns at runtime
-     * which properties were assigned. Properties are resolved in declaration order and the inlined
-     * expressions are rewired to the resolved locals, so a default referring to a preceding property
-     * (`greeting` above) observes the same value the constructor would have seen.
+     * A property with a default value is handed over as it stands, together with its flag, to
+     * the constructor [defaultsConstructorOf] declares in the class, which is where the default
+     * is evaluated. A class declaring no default value is built through its primary constructor.
      *
-     * Whether to fall back to the default is decided by the `<property>$isAssigned` flag maintained
-     * by [generateAssignmentTracking], never by the property being `null` — so an explicit
+     * Whether a default applies is decided by the `<property>$isAssigned` flag maintained by
+     * [generateAssignmentTracking], never by the property being `null` — so an explicit
      * `greeting = null` is honoured as a null rather than silently selecting the default. A
      * defaulted property is therefore *required* only in the narrow sense of being explicitly
      * assigned `null` while its constructor parameter is non-nullable.
@@ -560,54 +722,26 @@ private class DataApiIrVisitor(
                 }
             }
 
-            /**
-             * Rewires references to the constructor's own parameters, which a copied default
-             * expression carries over, to the locals already resolved by this `build()`.
-             */
-            fun IrExpression.bindToResolved(
-                resolved: Map<IrValueParameter, IrVariable>
-            ): IrExpression = transform(
-                object : IrElementTransformerVoid() {
-                    override fun visitGetValue(expression: IrGetValue): IrExpression {
-                        val local = resolved[expression.symbol.owner as? IrValueParameter]
-                        return if (local != null) irGet(local) else expression
-                    }
-                },
-                null
-            )
-
-            val resolved = mutableMapOf<IrValueParameter, IrVariable>()
-            regularParameters.forEach { parameter ->
-                val type = toBuilder.remapType(parameter.type)
-                val default = parameter.defaultValue
-                val value = if (default == null) {
-                    asDeclared(parameter, builderValue(parameter))
-                } else {
-                    irIfThenElse(
-                        type,
-                        assignedFlag(parameter),
-                        asDeclared(parameter, builderValue(parameter)),
-                        // copied with the copier's own type remapper, which is what points
-                        // the types inside a class the default declares at the copy of that
-                        // class; the type parameters are remapped once that is done
-                        default.expression
-                            .deepCopyWithSymbols(function)
-                            .also { it.remapTypes(toBuilder) }
-                            .bindToResolved(resolved)
-                    )
-                }
-                resolved[parameter] = irTemporary(
-                    value,
-                    nameHint = parameter.name.asString(),
-                    irType = type
-                )
-            }
-
-            val constructorCall = irCallConstructor(constructor.symbol, builderTypeArguments)
+            val defaults = defaultsConstructorOf(targetClass)
+            val target = defaults ?: constructor
+            // the builder's source names no constructor, so nothing else tells incremental
+            // compilation that this file depends on the signature of one
+            this@DataApiIrVisitor.context.recordLookup(target, function.file)
+            // by position rather than by name: a property may well be called `marker` too
+            val targetParameters = target.parameters.filter { it.kind == IrParameterKind.Regular }
+            val constructorCall = irCallConstructor(target.symbol, builderTypeArguments)
                 .apply { type = function.returnType }
-            regularParameters.forEach { parameter ->
-                constructorCall.arguments[parameter] = irGet(resolved.getValue(parameter))
+            var flagIndex = regularParameters.size
+            regularParameters.forEachIndexed { index, parameter ->
+                val defaulted = defaults != null && parameter.defaultValue != null
+                constructorCall.arguments[targetParameters[index]] =
+                    if (defaulted) builderValue(parameter)
+                    else asDeclared(parameter, builderValue(parameter))
+                if (defaulted) {
+                    constructorCall.arguments[targetParameters[flagIndex++]] = assignedFlag(parameter)
+                }
             }
+            if (defaults != null) constructorCall.arguments[targetParameters.last()] = irNull()
             +irReturn(constructorCall)
         }
     }

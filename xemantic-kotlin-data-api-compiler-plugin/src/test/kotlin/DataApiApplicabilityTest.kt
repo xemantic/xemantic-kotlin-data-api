@@ -106,6 +106,45 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should accept an equals overriding both the typed one of an interface and Any's`() {
+        // when
+        val result = compile(
+            """
+            interface SameAmount {
+                fun equals(other: Money): Boolean
+            }
+            
+            @DataApi
+            class Money(val amount: Int) : SameAmount {
+                override fun equals(other: Money): Boolean = amount == other.amount
+                override fun equals(other: Any?): Boolean = other is Money && equals(other)
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
+    fun `should accept a function property a lambda alone cannot construct the class with`() {
+        // given: a required property ahead of the function, and a property after it
+        // when
+        val result = compile(
+            """
+            @DataApi
+            class Button(val label: String, val onClick: () -> Unit)
+            
+            @DataApi
+            class Handler(val onEvent: (String) -> Unit, val retries: Int = 3)
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
+    @Test
     fun `should accept a class nested in a companion object`() {
         // given: a companion cannot have a companion of its own, so the factory extends it directly
         // when

@@ -109,7 +109,7 @@ Apply the Gradle plugin next to [KSP](https://kotlinlang.org/docs/ksp-overview.h
 plugins {
     kotlin("multiplatform") version "2.5.0"
     id("com.google.devtools.ksp") version "2.3.15"
-    id("com.xemantic.kotlin.data.api") version "0.2.0"
+    id("com.xemantic.kotlin.data.api") version "0.4.0"
 }
 ```
 
@@ -172,7 +172,11 @@ The compiler plugin then:
 
 * **lowers every constructor to `internal`** — primary *and* secondary — so that outside the module the builder is the only way in,
 * **generates `equals`, `hashCode` and `toString`** exactly the way the compiler generates them for a `data` class,
-* **writes the bodies marked `generatedByCompilerPlugin()`** — the validation, the constructor call with its default values, and the assignment tracking behind the builder's plain properties.
+* **writes the bodies marked `generatedByCompilerPlugin()`** — the validation, the constructor call, and the assignment tracking behind the builder's plain properties,
+* **adds an `internal` constructor to a class declaring default values**, which is what `build()` calls: it takes every property together with whether it was assigned, and evaluates the defaults of the ones left alone.
+
+The defaults are evaluated by the class rather than by its builder so that they stay in the file declaring them.
+A default may therefore refer to anything that file can, a `private` declaration included, and editing one takes effect in an incremental build, which recompiles the class and leaves its builder alone.
 
 `internal` rather than `private`, because the builder is a file of its own and has to reach the constructor.
 It is a Kotlin boundary, not a JVM one: a constructor cannot be name-mangled the way an internal function is, so Java code can still call it positionally.
@@ -284,6 +288,7 @@ Declare the property as `T?` for a payload that may legitimately be absent.
 
 Type parameters have to be **invariant**: a covariant `out T` cannot occupy the `var data: T?` position a builder needs, and is rejected with a diagnostic rather than silently mis-generated.
 Upper bounds are fine — `class Range<T : Comparable<T>>` — and are mirrored onto the builder.
+A property typed by a parameter with a non-null bound can never hold `null`, so assigning it one is reported as missing, as it is for any other non-nullable property.
 
 ### `copy`
 
@@ -394,9 +399,11 @@ In particular the class must not be:
 * a `data` or `value` class — it generates the very members those generate,
 * a class with a non-public primary-constructor property that has no default value, which nothing could ever assign,
 * a class nested in a class that declares no `companion object` of its own,
-* a class with a `private` or `protected` primary constructor, which the builder — a file of its own — could not call,
+* a class with a `private` primary constructor, which the builder — a file of its own — could not call,
+* a class whose primary constructor a single lambda can call — its last property is a function and no other is required — since inside the module `Handler { … }` would then be as much a call of that constructor as of the generated factory; declare the function ahead of another property,
+* one of two classes whose builders would share a name, the nesting path being run together: `Payload.Text` and a top-level `PayloadText` both ask for `PayloadTextBuilder`,
+* a class overriding an `equals` that is not the one of `Any` — an interface's `equals(other: Money)` — without overriding `equals(other: Any?)` as well, which would leave it with identity equality next to a generated `hashCode`,
 * a class annotated with a `private` or `protected` opt-in marker — itself, a class it is nested in, or its primary constructor — which the builder could not name,
-* a class with a default value referring to a `private` or `protected` declaration, or to any member of a `private companion object`, or to a property with a `private` setter by assignment or by reference, since the builder evaluates defaults from its own file — make the declaration `internal`; a `private const val` is fine where it is read, being inlined, and so is a member of an anonymous object the default declares itself, or a `protected` member that object inherits,
 * a class inheriting an `equals`, `hashCode` or `toString` that a superclass declares `final`.
 
 In a multiplatform project a `@DataApi` class has to live in `commonMain`: the builders are generated in a single pass over the common code, and a class declared in another source set is reported as having none.
@@ -450,12 +457,8 @@ The symbol processor has no such coupling: KSP's versioning has been independent
 
 ## Related work
 
-[Poko](https://github.com/drewhamilton/Poko) starts from the same diagnosis —
-a `data class` makes a poor public API — and cuts it at the other joint:
-it generates `equals`, `hashCode` and `toString` and keeps the public constructor as the way in,
-where `@DataApi` replaces construction itself.
-The two are compared in [docs/comparison-with-poko.md](docs/comparison-with-poko.md) —
-including why Poko's original annotation was, of all things, `@DataApi`.
+[Poko](https://github.com/drewhamilton/Poko) starts from the same diagnosis — a `data class` makes a poor public API — and cuts it at the other joint: it generates `equals`, `hashCode` and `toString` and keeps the public constructor as the way in, where `@DataApi` replaces construction itself.
+The two are compared in [docs/comparison-with-poko.md](docs/comparison-with-poko.md) — including why Poko's original annotation was, of all things, `@DataApi`.
 
 ## Project structure
 

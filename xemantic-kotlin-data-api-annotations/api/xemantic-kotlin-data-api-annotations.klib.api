@@ -18,4 +18,6 @@ open annotation class com.xemantic.kotlin.data.api/DataApiDsl : kotlin/Annotatio
     constructor <init>() // com.xemantic.kotlin.data.api/DataApiDsl.<init>|<init>(){}[0]
 }
 
+final class com.xemantic.kotlin.data.api/DataApiConstructorMarker // com.xemantic.kotlin.data.api/DataApiConstructorMarker|null[0]
+
 final fun com.xemantic.kotlin.data.api/generatedByCompilerPlugin(): kotlin/Nothing // com.xemantic.kotlin.data.api/generatedByCompilerPlugin|generatedByCompilerPlugin(){}[0]

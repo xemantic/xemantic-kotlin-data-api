@@ -41,6 +41,16 @@ internal val GENERATED_BY_COMPILER_PLUGIN_FQ_NAME: FqName =
     DATA_API_PACKAGE.child(Name.identifier("generatedByCompilerPlugin"))
 
 /**
+ * The type of the last parameter of the constructor this plugin adds to a `@DataApi` class
+ * declaring default values, which is how that constructor is told from the ones the class declares.
+ */
+internal val DATA_API_CONSTRUCTOR_MARKER_CLASS_ID: ClassId =
+    ClassId(DATA_API_PACKAGE, Name.identifier("DataApiConstructorMarker"))
+
+internal val DATA_API_CONSTRUCTOR_MARKER_FQ_NAME: FqName =
+    DATA_API_CONSTRUCTOR_MARKER_CLASS_ID.asSingleFqName()
+
+/**
  * The name of the private `Builder` flag recording that [property] was assigned, generated for
  * every property whose value alone cannot say whether it was — one with a default value, and one
  * typed as a bare type parameter. The `$` keeps it out of reach of any user-declared property name,

@@ -16,6 +16,11 @@
 
 package com.xemantic.kotlin.data.api.ksp
 
+import com.google.devtools.ksp.processing.Dependencies
+import com.google.devtools.ksp.processing.Resolver
+import com.google.devtools.ksp.processing.SymbolProcessor
+import com.google.devtools.ksp.processing.SymbolProcessorProvider
+import com.google.devtools.ksp.symbol.KSAnnotated
 import com.xemantic.kotlin.test.assert
 import com.xemantic.kotlin.test.sameAs
 import java.io.File
@@ -552,7 +557,7 @@ class DataApiProcessorTest {
         val processing = process(
             """
             typealias Handler<T> = (T) -> Unit
-
+            
             @DataApi
             class Callbacks(
                 val onEvent: (String, Int) -> Boolean,
@@ -611,6 +616,84 @@ class DataApiProcessorTest {
                 generatedByCompilerPlugin()
             
         """.trimIndent()
+    }
+
+    @Test
+    fun `should keep the annotations of a property type`() {
+        // given: `@Themed () -> Unit` is another type without its annotation, the way a
+        // composable function is; an annotation taking arguments is beyond a symbol processor
+        // when
+        val processing = process(
+            """
+            @Target(AnnotationTarget.TYPE)
+            annotation class Themed
+            
+            @Target(AnnotationTarget.TYPE)
+            annotation class Sized(val max: Int)
+            
+            @DataApi
+            class Slot(
+                val content: @Themed () -> Unit,
+                val fallback: (@Themed () -> Unit)?,
+                val extension: (@Themed String).() -> Unit,
+                val items: List<@Themed String>,
+                val title: @Sized(3) String
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val properties = processing.file.lines().filter { it.trim().startsWith("var ") }
+        assert(
+            properties == listOf(
+                "    var content: (@Themed () -> Unit)? = null",
+                "    var fallback: (@Themed () -> Unit)? = null",
+                "    var extension: ((@Themed String).() -> Unit)? = null",
+                "    var items: List<@Themed String>? = null",
+                "    var title: String? = null"
+            )
+        )
+    }
+
+    @Test
+    fun `should wait for a property type another processor generates`() {
+        // given: a type that does not exist before the first round completes
+        val item = SymbolProcessorProvider { environment ->
+            object : SymbolProcessor {
+                private var generated = false
+                override fun process(resolver: Resolver): List<KSAnnotated> {
+                    if (!generated) {
+                        generated = true
+                        environment.codeGenerator
+                            .createNewFile(Dependencies(aggregating = false), "sample", "Item")
+                            .writer()
+                            .use { it.write("package sample\n\nclass Item\n") }
+                    }
+                    return emptyList()
+                }
+            }
+        }
+
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Order(val item: Item, val alternatives: List<Item>)
+            """.trimIndent(),
+            others = listOf(item)
+        )
+
+        // then
+        assert(processing.succeeded)
+        val properties = processing.generated.getValue("OrderBuilder.kt").lines()
+            .filter { it.trim().startsWith("var ") }
+        assert(
+            properties == listOf(
+                "    var item: Item? = null",
+                "    var alternatives: List<Item>? = null"
+            )
+        )
     }
 
     @Test

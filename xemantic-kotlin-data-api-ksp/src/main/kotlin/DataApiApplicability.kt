@@ -18,10 +18,12 @@ package com.xemantic.kotlin.data.api.ksp
 
 import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.isLocal
+import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.symbol.ClassKind
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.Modifier
 import com.google.devtools.ksp.symbol.Variance
@@ -144,7 +146,73 @@ internal fun KSClassDeclaration.dataApiViolation(
         }
     }
 
+    // inside its module the constructor is as visible as the factory, and a call with nothing
+    // but a lambda — `Handler { … }` — fits both once a lambda is all the constructor needs
+    val last = constructor.parameters.lastOrNull()
+    if (
+        last != null &&
+        last.type.resolve().isFunction() &&
+        constructor.parameters.dropLast(1).all { it.hasDefault }
+    ) {
+        val lastName = last.name?.asString()
+        return "'@DataApi' does not support a primary constructor that a single lambda can " +
+            "call, but the last property of '$name', '$lastName', is a function and no other " +
+            "property is required — inside its module '$name { … }' would be ambiguous between " +
+            "that constructor and the generated factory; declare '$lastName' ahead of another " +
+            "property"
+    }
+
     return null
+}
+
+/** Whether a lambda can be passed where this type is expected, a type alias looked through. */
+private fun KSType.isFunction(): Boolean {
+    var type = this
+    while (true) {
+        val alias = type.declaration as? KSTypeAlias ?: break
+        type = alias.type.resolve()
+    }
+    return type.isFunctionType || type.isSuspendFunctionType
+}
+
+/**
+ * Another `@DataApi` class of the same package is given a builder of the same name.
+ *
+ * The builder is named by running the nesting path together, so `Payload.Text` and a top-level
+ * `PayloadText` both ask for `PayloadTextBuilder`. Neither is generated for, and each is told
+ * about the other: which of the two a round gets to see first is not theirs to depend on.
+ *
+ * The classes to compare with are looked up by name rather than taken from the round, which
+ * under incremental processing holds only the classes of the files that changed.
+ */
+internal fun KSClassDeclaration.builderClashViolation(resolver: Resolver): String? {
+    val other = resolver
+        .classesJoinedAs(packageName.asString(), relativeName.replace(".", ""))
+        .firstOrNull { candidate ->
+            candidate.qualifiedName?.asString() != qualifiedName?.asString() &&
+                candidate.annotations.any { it.isAnnotation(DATA_API_ANNOTATION) }
+        }
+        ?: return null
+    return "'@DataApi' generates a '$builderName' class for '$relativeName', but also for " +
+        "'${other.relativeName}' — rename one of the two"
+}
+
+/**
+ * The classes of [qualifier] — a package, or a class to look for nested ones in — whose names,
+ * with those of the classes they are nested in, run together into [joined].
+ */
+private fun Resolver.classesJoinedAs(
+    qualifier: String,
+    joined: String
+): Sequence<KSClassDeclaration> = sequence {
+    for (length in 1..joined.length) {
+        val name = joined.take(length)
+        val declaration = getClassDeclarationByName(
+            getKSNameFromString(if (qualifier.isEmpty()) name else "$qualifier.$name")
+        ) ?: continue
+        if (length == joined.length) yield(declaration)
+        else yieldAll(classesJoinedAs(declaration.qualifiedName!!.asString(), joined.drop(length)))
+    }
 }
 
 /** The visibilities a generated sibling class can read and assign. */

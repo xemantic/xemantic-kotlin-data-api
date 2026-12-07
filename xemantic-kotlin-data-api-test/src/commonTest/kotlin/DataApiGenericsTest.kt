@@ -118,6 +118,34 @@ class DataApiGenericsTest {
     }
 
     @Test
+    fun `should report a null assigned to a type parameter no nullable type can instantiate`() {
+        // when
+        val exception = assertFailsWith<IllegalArgumentException> {
+            Span<Int> {
+                low = null
+                high = null
+            }
+        }
+
+        // then
+        exception should {
+            have(message == "Cannot build Span: missing required properties [low, high]")
+        }
+    }
+
+    @Test
+    fun `should default a property typed by a bounded type parameter`() {
+        // when
+        val span = Span { low = 1 }
+
+        // then
+        span should {
+            have(low == 1)
+            have(high == 1)
+        }
+    }
+
+    @Test
     fun `should build a class whose type parameter spells out the default upper bound`() {
         // when
         val box = Box { value = "a" }
