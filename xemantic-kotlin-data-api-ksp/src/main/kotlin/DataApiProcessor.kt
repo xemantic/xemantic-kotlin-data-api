@@ -75,7 +75,14 @@ class DataApiProcessor(
     private val environment: SymbolProcessorEnvironment
 ) : SymbolProcessor {
 
+    /**
+     * The classes the last round put off, each with the property whose type did not resolve —
+     * see [unresolvedProperty].
+     */
+    private var deferred: List<Pair<KSClassDeclaration, String>> = emptyList()
+
     override fun process(resolver: Resolver): List<KSAnnotated> {
+        val unresolved = mutableListOf<Pair<KSClassDeclaration, String>>()
         resolver
             // in depth, so that a local class is reached and rejected rather than silently skipped
             .getSymbolsWithAnnotation(DATA_API_ANNOTATION, inDepth = true)
@@ -83,13 +90,51 @@ class DataApiProcessor(
             .filter { it.isInCommonMain() }
             .forEach { declaration ->
                 val violation = declaration.dataApiViolation { resolver.declares(declaration, it) }
-                // reported *and* skipped: generation runs long before anything reads a diagnostic,
-                // so a half-generated unsupported class buries the one message the user needs
-                if (violation != null) environment.logger.error(violation, declaration)
-                else declaration.generate(resolver)
+                    ?: declaration.builderClashViolation(resolver)
+                val unresolvedProperty = declaration.unresolvedProperty()
+                when {
+                    // reported *and* skipped: generation runs long before anything reads a
+                    // diagnostic, so a half-generated unsupported class buries the one message
+                    // the user needs
+                    violation != null -> environment.logger.error(violation, declaration)
+                    unresolvedProperty != null -> unresolved += declaration to unresolvedProperty
+                    else -> declaration.generate(resolver)
+                }
             }
-        return emptyList()
+        deferred = unresolved
+        return unresolved.map { it.first }
     }
+
+    /**
+     * A class still deferred when processing ends is one whose property type nothing generated.
+     * It is reported rather than left without a builder, for which the compiler plugin would
+     * blame the source set.
+     */
+    override fun finish() {
+        deferred.forEach { [declaration, property] ->
+            environment.logger.error(
+                "'@DataApi' cannot generate the builder of " +
+                    "'${declaration.simpleName.asString()}', the type of '$property' not " +
+                    "being one it can resolve",
+                declaration
+            )
+        }
+    }
+
+    /**
+     * The first primary constructor property whose type does not resolve, or `null` when all do.
+     *
+     * A type another symbol processor generates does not exist before that processor's round
+     * completes. A builder written now would spell it as the error it is, in a file its author
+     * cannot edit, so the class is handed back to be processed again once the type is there.
+     */
+    private fun KSClassDeclaration.unresolvedProperty(): String? =
+        primaryConstructor?.parameters
+            ?.firstOrNull { it.type.resolve().isUnresolved() }
+            ?.name?.asString()
+
+    private fun KSType.isUnresolved(): Boolean =
+        isError || arguments.any { it.type?.resolve()?.isUnresolved() == true }
 
     /**
      * Whether this class is declared in one of the directories of [COMMON_MAIN_OPTION], or the

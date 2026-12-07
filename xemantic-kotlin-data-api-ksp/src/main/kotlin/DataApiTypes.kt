@@ -94,19 +94,46 @@ internal class Imports(
  * A function type is spelled as one — `suspend String.(Int) -> Unit` — rather than as the
  * `FunctionN` class KSP models it by, `SuspendFunctionN` not even being nameable in source. A type
  * alias is kept as the author wrote it rather than expanded.
+ *
+ * The annotations of the type are kept — `@Composable () -> Unit` is another type without its
+ * annotation, and a lambda assigned to a builder property typed without it is compiled as
+ * another kind of function than the constructor takes. See [typeAnnotations] for which.
  */
 internal fun KSType.source(imports: Imports): String {
     val declaration = declaration
+    val annotations = typeAnnotations(imports)
     val source = when {
-        declaration is KSTypeParameter -> declaration.name.asString().escaped()
-        declaration is KSTypeAlias -> imports.nameOf(declaration) + arguments.source(imports)
-        isFunctionType || isSuspendFunctionType -> functionSource(imports).let {
+        declaration is KSTypeParameter -> annotations + declaration.name.asString().escaped()
+        declaration is KSTypeAlias ->
+            annotations + imports.nameOf(declaration) + arguments.source(imports)
+        isFunctionType || isSuspendFunctionType -> (annotations + functionSource(imports)).let {
+            // within the parentheses, where an annotation is the function type's own
             if (isMarkedNullable) "($it)" else it
         }
-        else -> imports.nameOf(declaration) + arguments.source(imports)
+        else -> annotations + imports.nameOf(declaration) + arguments.source(imports)
     }
     return if (isMarkedNullable) "$source?" else source
 }
+
+/** The packages of the annotations the compiler puts on a type itself, to describe it. */
+private val COMPILER_ANNOTATION_PACKAGES = setOf("kotlin", "kotlin.internal", "kotlin.jvm.internal")
+
+/**
+ * The annotations of this type as source, each followed by a space, or empty.
+ *
+ * Left out are the ones the compiler writes to describe a type — `@ExtensionFunctionType`,
+ * `@ParameterName` — which the rest of the type's source already spells out, and any annotation
+ * taking arguments, an argument's source being as out of reach of a symbol processor as a
+ * default value's.
+ */
+private fun KSType.typeAnnotations(imports: Imports): String = annotations
+    .filter { it.arguments.isEmpty() }
+    .map { it.annotationType.resolve() }
+    // `@ExtensionFunctionType` is not a class KSP resolves on every platform
+    .filterNot { it.isError }
+    .map { it.declaration }
+    .filter { it.packageName.asString() !in COMPILER_ANNOTATION_PACKAGES }
+    .joinToString("") { "@${imports.nameOf(it)} " }
 
 private fun List<KSTypeArgument>.source(imports: Imports): String =
     if (isEmpty()) "" else joinToString(prefix = "<", postfix = ">") { argument ->
@@ -127,7 +154,8 @@ private fun KSType.functionSource(imports: Imports): String {
         if (isSuspendFunctionType) +"suspend "
         if (hasReceiver) {
             val receiver = types.first()
-            +(if ("->" in receiver) "($receiver)" else receiver); +'.'
+            // an annotation in front of a bare receiver would be read as the function type's
+            +(if ("->" in receiver || receiver.startsWith("@")) "($receiver)" else receiver); +'.'
         }
         +parameters.joinToString(prefix = "(", postfix = ")")
         +" -> "; +types.last()

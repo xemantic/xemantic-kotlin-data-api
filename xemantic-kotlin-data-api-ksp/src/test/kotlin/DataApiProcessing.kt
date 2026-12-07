@@ -16,6 +16,7 @@
 
 package com.xemantic.kotlin.data.api.ksp
 
+import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.tschuchort.compiletesting.KotlinCompilation
 import com.tschuchort.compiletesting.SourceFile
 import com.tschuchort.compiletesting.configureKsp
@@ -39,6 +40,8 @@ internal fun process(
     @Language("kotlin") code: String,
     explicitApi: Boolean = false,
     fileAnnotations: String = "",
+    // the processors running after this one, in the same rounds
+    others: List<SymbolProcessorProvider> = emptyList(),
     // given the directory the snippet is compiled from
     commonMain: ((sources: File) -> List<File>)? = null
 ): DataApiProcessing {
@@ -50,6 +53,7 @@ internal fun process(
         useKsp2()
         configureKsp {
             symbolProcessorProviders += DataApiProcessorProvider()
+            symbolProcessorProviders += others
             if (explicitApi) processorOptions[EXPLICIT_API_OPTION] = "true"
             if (commonMain != null) {
                 processorOptions[COMMON_MAIN_OPTION] = commonMain(workingDir.resolve("sources"))

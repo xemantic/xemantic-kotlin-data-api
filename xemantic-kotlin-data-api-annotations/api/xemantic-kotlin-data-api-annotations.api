@@ -8,6 +8,9 @@ public final class com/xemantic/kotlin/data/api/DataApiBuilderKt {
 	public static final fun generatedByCompilerPlugin ()Ljava/lang/Void;
 }
 
+public final class com/xemantic/kotlin/data/api/DataApiConstructorMarker {
+}
+
 public abstract interface annotation class com/xemantic/kotlin/data/api/DataApiDsl : java/lang/annotation/Annotation {
 }
 

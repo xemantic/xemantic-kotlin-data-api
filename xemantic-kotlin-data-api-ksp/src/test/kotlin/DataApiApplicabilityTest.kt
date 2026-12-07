@@ -258,6 +258,77 @@ class DataApiApplicabilityTest {
     }
 
     @Test
+    fun `should reject two classes whose builders would share a name`() {
+        // given: the nesting path is run together, so both ask for a `PayloadTextBuilder`
+        // when
+        val processing = process(
+            """
+            class Payload {
+                @DataApi
+                class Text(val text: String)
+                companion object
+            }
+            
+            @DataApi
+            class PayloadText(val text: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.errors == listOf(
+                "'@DataApi' generates a 'PayloadTextBuilder' class for 'Payload.Text', but " +
+                    "also for 'PayloadText' — rename one of the two",
+                "'@DataApi' generates a 'PayloadTextBuilder' class for 'PayloadText', but " +
+                    "also for 'Payload.Text' — rename one of the two"
+            )
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a primary constructor a single lambda can call`() {
+        // given: a type alias, which names a function without looking like one
+        // when
+        val processing = process(
+            """
+            typealias Listener = (String) -> Unit
+            
+            @DataApi
+            class Handler(val retries: Int = 3, val onEvent: Listener)
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' does not support a primary constructor that a " +
+                "single lambda can call, but the last property of 'Handler', 'onEvent', is a " +
+                "function and no other property is required — inside its module " +
+                "'Handler { … }' would be ambiguous between that constructor and the " +
+                "generated factory; declare 'onEvent' ahead of another property"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should report a property whose type nothing ever declares`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Order(val id: String, val item: Missing)
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' cannot generate the builder of 'Order', the type " +
+                "of 'item' not being one it can resolve"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
     fun `should reject a class without a primary constructor`() {
         // when
         // a class declaring only a *secondary* constructor; `class Money { }` would not do, an

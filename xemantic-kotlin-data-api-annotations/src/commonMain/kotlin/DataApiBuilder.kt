@@ -45,3 +45,17 @@ public fun generatedByCompilerPlugin(): Nothing = throw IllegalStateException(
     "@DataApi: this function was generated without the compiler plugin, which writes the bodies " +
         "a symbol processor cannot. Apply the com.xemantic.kotlin.data.api Gradle plugin."
 )
+
+/**
+ * The type of the last parameter of the constructor the compiler plugin adds to a [DataApi] class
+ * declaring default values.
+ *
+ * A generated builder hands that constructor every property as it stands, together with whether it
+ * was assigned, and the constructor evaluates the default values of the ones left alone — in the
+ * file declaring them, which is the only place a change to one is certain to be compiled. The
+ * parameter of this type is always `null`: it is there to keep the signature from clashing with a
+ * constructor the class declares itself.
+ *
+ * Used by generated code; there is no reason to use it directly.
+ */
+public class DataApiConstructorMarker private constructor()
