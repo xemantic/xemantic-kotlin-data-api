@@ -59,3 +59,14 @@ class Span<T : Comparable<T>>(
     val low: T,
     val high: T = low
 )
+
+/**
+ * A generic `@DataApi` class whose type parameter a nullable type can instantiate, with a property
+ * typed as its definitely non-null form: unlike the `value` of a [Box], [value] has no `null` to
+ * hold whatever `T` turns out to be.
+ */
+@DataApi
+class Sure<T>(
+    val value: T & Any,
+    val fallback: T
+)

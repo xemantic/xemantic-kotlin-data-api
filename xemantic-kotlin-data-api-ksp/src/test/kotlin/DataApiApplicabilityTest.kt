@@ -437,4 +437,95 @@ class DataApiApplicabilityTest {
         }
     }
 
+    @Test
+    fun `should reject a class of the root package that already declares its builder`() {
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Person(val name: String)
+            
+            class PersonBuilder
+            """.trimIndent(),
+            packageName = ""
+        )
+
+        // then
+        assert(
+            processing.error ==
+                "'@DataApi' generates a 'PersonBuilder' class, but '' already declares one"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a secondary constructor a single lambda can call`() {
+        // given: every constructor is lowered to internal, not the primary one alone
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Task(val name: String, val action: () -> Unit) {
+                constructor(action: () -> Unit) : this("default", action)
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' does not support a constructor that a single " +
+                "lambda can call, but a secondary constructor of 'Task' takes a function as " +
+                "its last parameter, 'action', and requires no other — inside its module " +
+                "'Task { … }' would be ambiguous between that constructor and the generated " +
+                "factory"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a property behind an opt-in marker its builder cannot name`() {
+        // when
+        val processing = process(
+            """
+            class Outer {
+                @RequiresOptIn
+                private annotation class Hidden
+            
+                @DataApi
+                class Inner(@property:Hidden val value: String)
+            
+                companion object
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' is not applicable to a class with a property " +
+                "requiring an opt-in to 'Hidden', which is out of reach — its builder is " +
+                "generated into a file of its own, which could not refer to the marker"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
+    @Test
+    fun `should reject a class deprecated as hidden`() {
+        // when
+        val processing = process(
+            """
+            @Deprecated("Gone", level = DeprecationLevel.HIDDEN)
+            @DataApi
+            class Person(val name: String)
+            """.trimIndent()
+        )
+
+        // then
+        assert(
+            processing.error == "'@DataApi' is not applicable to a class deprecated with " +
+                "'DeprecationLevel.HIDDEN' — its builder is generated into a file of its " +
+                "own, which could not refer to it"
+        )
+        assert(processing.generated.isEmpty())
+    }
+
 }

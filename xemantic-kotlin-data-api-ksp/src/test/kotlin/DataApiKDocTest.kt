@@ -96,6 +96,30 @@ class DataApiKDocTest {
     }
 
     @Test
+    fun `should read property docs from tags naming their subject in brackets`() {
+        // given
+        val docString = """
+            |
+            | An account.
+            |
+            | @param[id] opaque identifier assigned by the server.
+            | @property[email] primary contact address.
+            |
+        """.trimMargin()
+
+        // when
+        val kdoc = parseClassKDoc(docString)!!
+
+        // then
+        assert(
+            kdoc.propertyDocs == mapOf(
+                "id" to "opaque identifier assigned by the server.",
+                "email" to "primary contact address."
+            )
+        )
+    }
+
+    @Test
     fun `should keep a fenced code block inside the tag it belongs to`() {
         // given
         val docString = """

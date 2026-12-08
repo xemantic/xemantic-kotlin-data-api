@@ -57,7 +57,14 @@ import kotlinx.serialization.json.JsonPrimitive
  *
  * The class discriminator of a polymorphic hierarchy is not an additional property: a property
  * named like the discriminator, and holding the serial name of the class, is left out of the bag,
- * also when the class is decoded on its own, with nothing polymorphic about it.
+ * also when the class is decoded on its own, with nothing polymorphic about it. Encoding leaves
+ * such an entry of the bag out as well: the encoder of the base writes the discriminator, and the
+ * object would carry the same key twice.
+ *
+ * An entry named like the discriminator and holding **anything else** is written like any other,
+ * which is right for a class encoded on its own — `type` is a common name for a property — and
+ * leaves the object with the key twice when the class is encoded as its base: a serializer is not
+ * told which of the two is happening.
  *
  * @param serializer the generated serializer of the class.
  * @param property the serial name of the property holding the bag.
@@ -144,6 +151,8 @@ public open class AdditionalPropertiesSerializer<T>(
                 if (name in declared) throw SerializationException(
                     "Additional property '$name' of '${descriptor.serialName}' is named like a declared property"
                 )
+                // the discriminator itself, which is the encoder's to write when there is one
+                if (name == discriminator && value.isSerialName()) return@forEach
                 put(name, value)
             }
         })

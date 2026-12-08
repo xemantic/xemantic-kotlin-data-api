@@ -67,7 +67,9 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should fail when missing a required property in builder DSL`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Person {
                 age = 42
             }
@@ -78,7 +80,9 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should report all the missing required properties at once`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Address {}
         } should {
             have(message == "Cannot build Address: missing required properties [street, city]")
@@ -87,7 +91,9 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should report required properties in declaration order skipping a nullable one between them`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Account {}
         } should {
             have(message == "Cannot build Account: missing required properties [id, email]")
@@ -141,7 +147,9 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should reject a missing required nested DataApi property`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Company {
                 name = "Xemantic"
             }
@@ -207,7 +215,9 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should not report a defaulted property as missing`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Server {}
         } should {
             have(message == "Cannot build Server: missing required properties [host]")
@@ -232,8 +242,9 @@ class DataApiEndToEndTest {
 
     @Test
     fun `should report a defaulted non-nullable property explicitly set to null as missing`() {
-        // when: a default cannot rescue an explicit null on a non-nullable property
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when: a default cannot rescue an explicit null on a non-nullable property
             Server {
                 host = "xemantic.com"
                 port = null

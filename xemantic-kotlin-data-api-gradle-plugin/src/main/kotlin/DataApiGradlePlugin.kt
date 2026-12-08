@@ -66,6 +66,19 @@ private val SUPPORTED_KOTLIN_PLUGIN_IDS = listOf(
     KOTLIN_MPP_PLUGIN_ID
 )
 
+// The Kotlin built into the Android Gradle plugin since 9.0, which takes the place of
+// 'org.jetbrains.kotlin.android' — applying that one is an error there — and has no plugin id
+// to be waited for: the Android plugin applies this class of the Kotlin Gradle plugin instead.
+// Known by its name, since naming the class would be naming a type of the Kotlin Gradle plugin
+private const val BUILT_IN_KOTLIN_PLUGIN = "org.jetbrains.kotlin.gradle.plugin.KotlinBaseApiPlugin"
+
+private const val ANDROID_PLUGIN_ID = "com.android.base"
+
+/** Whether this is the plugin the Android Gradle plugin applies for the Kotlin built into it. */
+private fun Plugin<*>.isBuiltInKotlin(): Boolean =
+    // Gradle instantiates a plugin as a generated subclass of the one it was asked for
+    generateSequence<Class<*>>(javaClass) { it.superclass }.any { it.name == BUILT_IN_KOTLIN_PLUGIN }
+
 /**
  * Wires the `@DataApi` toolchain into a project: the annotations, the symbol processor writing
  * the builder DSL as source, and the compiler plugin completing it.
@@ -87,11 +100,22 @@ class DataApiGradlePlugin : Plugin<Project> {
                 target.plugins.apply(DataApiCompilerPluginSupport::class.java)
             }
         }
+        // the Android plugin applies the Kotlin built into it ahead of the plugin this id
+        // stands for, so it is there by now if it is going to be — and it is looked for rather
+        // than waited for, a plugin not being something to apply from a callback of the plugin
+        // collection
+        target.pluginManager.withPlugin(ANDROID_PLUGIN_ID) {
+            if (target.plugins.any { it.isBuiltInKotlin() }) {
+                kotlinApplied = true
+                target.plugins.apply(DataApiCompilerPluginSupport::class.java)
+            }
+        }
         target.afterEvaluate {
             check(kotlinApplied) {
                 "The '$DATA_API_PLUGIN_ID' plugin requires one of the following plugins to be " +
                     "applied to project '${target.path}': " +
-                    SUPPORTED_KOTLIN_PLUGIN_IDS.joinToString { "'$it'" }
+                    SUPPORTED_KOTLIN_PLUGIN_IDS.joinToString { "'$it'" } +
+                    ", or the Android Gradle plugin with the Kotlin built into it"
             }
             // the builder DSL is source a symbol processor writes, and this plugin cannot apply
             // KSP on the consumer's behalf: which KSP goes with their Kotlin is theirs to pick
@@ -123,6 +147,19 @@ class DataApiCompilerPluginSupport : KotlinCompilerPluginSupportPlugin {
         target.pluginManager.withPlugin(KOTLIN_ANDROID_PLUGIN_ID) { wireAnnotations("api") }
         target.pluginManager.withPlugin(KOTLIN_MPP_PLUGIN_ID) {
             wireAnnotations("commonMainApi")
+        }
+        // the Kotlin built into the Android Gradle plugin, which comes with none of the ids
+        // above, and is already there when it is what this plugin was applied for
+        if (target.plugins.any { it.isBuiltInKotlin() }) {
+            target.configurations.matching { it.name == "api" }.configureEach {
+                it.dependencies.addAllLater(
+                    target.provider {
+                        // a multiplatform project has its annotations in commonMain
+                        if (target.pluginManager.hasPlugin(KOTLIN_MPP_PLUGIN_ID)) emptyList()
+                        else listOf(target.dependencies.create(artifact(ANNOTATIONS_ARTIFACT)))
+                    }
+                )
+            }
         }
         // whichever of the two is applied first: a Kotlin plugin is there by now, and this runs
         // as soon as KSP is too — in time for KSP, which decides what to run from the dependencies
@@ -253,6 +290,18 @@ private fun Project.wireSymbolProcessor() {
         sourceSets?.configureEach { sourceSet ->
             val name = "ksp" + sourceSet.name.replaceFirstChar(Char::uppercase)
             configurations.matching { it.name == name }.configureEach {
+                it.dependencies.add(dependencies.create(processor))
+            }
+        }
+        // the Kotlin built into the Android Gradle plugin has no Kotlin source sets to go by:
+        // there KSP names its configurations after the Android ones, which this plugin cannot
+        // ask for without compiling against the Android plugin — so they are told from the
+        // classpaths KSP resolves, sharing the prefix, by being nothing but declared on
+        if (plugins.any { it.isBuiltInKotlin() }) {
+            configurations.matching {
+                it.name.startsWith("ksp") && it.name != "ksp" &&
+                    !it.isCanBeResolved && !it.isCanBeConsumed
+            }.configureEach {
                 it.dependencies.add(dependencies.create(processor))
             }
         }

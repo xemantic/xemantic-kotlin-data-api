@@ -17,11 +17,13 @@
 package com.xemantic.kotlin.data.api.compiler.fir
 
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.analysis.checkers.context.CheckerContext
 import org.jetbrains.kotlin.fir.containingClassLookupTag
 import org.jetbrains.kotlin.fir.declarations.DirectDeclarationsAccess
 import org.jetbrains.kotlin.fir.declarations.utils.modality
+import org.jetbrains.kotlin.fir.declarations.utils.visibility
 import org.jetbrains.kotlin.fir.resolve.fullyExpandedType
 import org.jetbrains.kotlin.fir.resolve.getSuperClassSymbolOrAny
 import org.jetbrains.kotlin.fir.resolve.providers.symbolProvider
@@ -30,6 +32,7 @@ import org.jetbrains.kotlin.fir.scopes.unsubstitutedScope
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirValueParameterSymbol
 import org.jetbrains.kotlin.fir.types.ConeFlexibleType
 import org.jetbrains.kotlin.fir.types.functionTypeKind
 import org.jetbrains.kotlin.fir.types.isNullableAny
@@ -150,30 +153,53 @@ private fun FirClassSymbol<*>.typedEqualsViolation(session: FirSession): String?
 }
 
 /**
- * The primary constructor can be called with nothing but a lambda: its last property is a
- * function, and no other is required.
+ * A constructor can be called with nothing but a lambda: its last parameter is a function, and
+ * no other is required.
  *
  * Inside its module the constructor is as visible as the generated factory, and
  * `Handler { … }` fits both — an "Overload resolution ambiguity" at every call site. Whether a
  * type is a function is a question for a resolved type, a type alias being one too, so this
  * cannot be among the rules the generator shares.
+ *
+ * That is as true of a secondary constructor as of the primary one, every constructor being
+ * lowered to `internal` — but for one declared `private` or `protected`, which stays out of
+ * reach of a call site.
  */
 @OptIn(DirectDeclarationsAccess::class)
 private fun FirClassSymbol<*>.lambdaConstructorViolation(session: FirSession): String? {
-    val parameters = declarationSymbols
-        .filterIsInstance<FirConstructorSymbol>()
-        .firstOrNull { it.isPrimary }
-        ?.valueParameterSymbols
-        ?: return null
+    val constructors = declarationSymbols.filterIsInstance<FirConstructorSymbol>()
+    val name = classId.shortClassName
+    constructors.firstOrNull { it.isPrimary }?.lambdaParameter(session)?.let { last ->
+        return "'@DataApi' does not support a primary constructor that a single lambda can " +
+            "call, but the last property of '$name', '${last.name}', is a function and no other " +
+            "property is required — inside its module '$name { … }' would be ambiguous between " +
+            "that constructor and the generated factory; declare '${last.name}' ahead of another " +
+            "property"
+    }
+    constructors
+        .filter { !it.isPrimary && it.visibility !in OUT_OF_REACH }
+        .firstNotNullOfOrNull { it.lambdaParameter(session) }
+        ?.let { last ->
+            return "'@DataApi' does not support a constructor that a single lambda can call, " +
+                "but a secondary constructor of '$name' takes a function as its last " +
+                "parameter, '${last.name}', and requires no other — inside its module " +
+                "'$name { … }' would be ambiguous between that constructor and the generated " +
+                "factory"
+        }
+    return null
+}
+
+private val OUT_OF_REACH = setOf(Visibilities.Private, Visibilities.Protected)
+
+/**
+ * The last parameter of this constructor, when a call passing nothing but a trailing lambda fits
+ * it — `null` otherwise.
+ */
+private fun FirConstructorSymbol.lambdaParameter(session: FirSession): FirValueParameterSymbol? {
+    val parameters = valueParameterSymbols
     val last = parameters.lastOrNull() ?: return null
     if (!parameters.dropLast(1).all { it.hasDefaultValue }) return null
     // a reflection type — `KFunction` — takes a callable reference, never a lambda
     val kind = last.resolvedReturnType.functionTypeKind(session) ?: return null
-    if (kind.isReflectType) return null
-    val name = classId.shortClassName
-    return "'@DataApi' does not support a primary constructor that a single lambda can " +
-        "call, but the last property of '$name', '${last.name}', is a function and no other " +
-        "property is required — inside its module '$name { … }' would be ambiguous between " +
-        "that constructor and the generated factory; declare '${last.name}' ahead of another " +
-        "property"
+    return if (kind.isReflectType) null else last
 }

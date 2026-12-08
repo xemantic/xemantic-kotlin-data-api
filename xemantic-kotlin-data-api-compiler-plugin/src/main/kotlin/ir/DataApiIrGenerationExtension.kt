@@ -79,6 +79,7 @@ import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.classifierOrNull
@@ -446,13 +447,17 @@ private class DataApiIrVisitor(
      *
      * That is true only of a type parameter a nullable type can instantiate — an unbounded one,
      * or one whose every bound is nullable. A `T : Any` or a `T : Comparable<T>` never holds
-     * `null`, and is a required property like any other.
+     * `null`, and is a required property like any other — and neither does a definitely non-null
+     * `T & Any`, whatever the bounds of its `T`.
      */
     private fun isBareTypeParameter(parameter: IrValueParameter): Boolean {
         val typeParameter = (parameter.type.classifierOrNull as? IrTypeParameterSymbol)?.owner
             ?: return false
-        return !parameter.type.isMarkedNullable() &&
-            typeParameter.superTypes.all { it.isNullable() }
+        val type = parameter.type
+        if (type is IrSimpleType && type.nullability == SimpleTypeNullability.DEFINITELY_NOT_NULL) {
+            return false
+        }
+        return !type.isMarkedNullable() && typeParameter.superTypes.all { it.isNullable() }
     }
 
     /**

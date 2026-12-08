@@ -457,6 +457,31 @@ class DataApiDiagnosticsTest {
         assert(result.errors.size == 2)
     }
 
+    @Test
+    fun `should reject a secondary constructor a single lambda can call`() {
+        // given: every constructor is lowered to internal, not the primary one alone
+        // when
+        val result = compile(
+            """
+            @DataApi
+            class Task(val name: String, val action: () -> Unit) {
+                constructor(action: () -> Unit) : this("default", action)
+            }
+            """.trimIndent()
+        )
+
+        // then
+        result should {
+            have(
+                error == "'@DataApi' does not support a constructor that a single lambda can " +
+                    "call, but a secondary constructor of 'Task' takes a function as its last " +
+                    "parameter, 'action', and requires no other — inside its module " +
+                    "'Task { … }' would be ambiguous between that constructor and the " +
+                    "generated factory"
+            )
+        }
+    }
+
 }
 
 private fun javaBase(equalsModifier: String) = SourceFile.java(

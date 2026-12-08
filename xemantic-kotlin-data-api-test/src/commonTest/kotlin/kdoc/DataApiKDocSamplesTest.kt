@@ -201,7 +201,9 @@ class DataApiKDocSamplesTest {
 
     @Test
     fun `should report a bare type parameter property missing only when never assigned`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Response<String, Int> { key = "answer" }
         } should {
             have(message == "Cannot build Response: missing required properties [body]")
@@ -247,7 +249,9 @@ class DataApiKDocSamplesTest {
 
     @Test
     fun `should report the missing properties of a nested class`() {
+        // then
         assertFailsWith<IllegalArgumentException> {
+            // when
             Payload.Base64 { data = "QWRh" }
         } should {
             have(message == "Cannot build Base64: missing required properties [mediaType]")

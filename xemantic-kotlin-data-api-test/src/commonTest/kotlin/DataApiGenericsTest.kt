@@ -134,6 +134,21 @@ class DataApiGenericsTest {
     }
 
     @Test
+    fun `should report a null assigned to a definitely non-null type parameter property`() {
+        // then
+        val exception = assertFailsWith<IllegalArgumentException> {
+            // when
+            Sure<String?> {
+                value = null
+                fallback = null
+            }
+        }
+        exception should {
+            have(message == "Cannot build Sure: missing required properties [value]")
+        }
+    }
+
+    @Test
     fun `should default a property typed by a bounded type parameter`() {
         // when
         val span = Span { low = 1 }

@@ -40,6 +40,8 @@ internal fun process(
     @Language("kotlin") code: String,
     explicitApi: Boolean = false,
     fileAnnotations: String = "",
+    // empty for a snippet declared in the root package
+    packageName: String = "sample",
     // the processors running after this one, in the same rounds
     others: List<SymbolProcessorProvider> = emptyList(),
     // given the directory the snippet is compiled from
@@ -47,7 +49,7 @@ internal fun process(
 ): DataApiProcessing {
     val messages = ByteArrayOutputStream()
     val compilation = KotlinCompilation().apply {
-        sources = listOf(SourceFile.kotlin("Sample.kt", fileAnnotations + SAMPLE_PREAMBLE + code))
+        sources = listOf(SourceFile.kotlin("Sample.kt", fileAnnotations + preamble(packageName) + code))
         // the snippets refer to `@DataApi`, which is on this module's own test classpath
         inheritClassPath = true
         useKsp2()
@@ -76,8 +78,9 @@ internal fun process(
     )
 }
 
-private const val SAMPLE_PREAMBLE =
-    "package sample\n\nimport com.xemantic.kotlin.data.api.DataApi\n\n"
+private fun preamble(packageName: String): String =
+    (if (packageName.isEmpty()) "" else "package $packageName\n\n") +
+        "import com.xemantic.kotlin.data.api.DataApi\n\n"
 
 /** What the processor made of a snippet. */
 internal class DataApiProcessing(
