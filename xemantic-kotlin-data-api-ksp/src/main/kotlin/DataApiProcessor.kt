@@ -180,7 +180,9 @@ class DataApiProcessor(
 
 /** Whether the package of [sibling] declares a class of the given simple name. */
 private fun Resolver.declares(sibling: KSClassDeclaration, simpleName: String): Boolean {
-    val name = getKSNameFromString("${sibling.packageName.asString()}.$simpleName")
+    val pkg = sibling.packageName.asString()
+    // the root package has no name to put a dot after
+    val name = getKSNameFromString(if (pkg.isEmpty()) simpleName else "$pkg.$simpleName")
     return getClassDeclarationByName(name) != null
 }
 
@@ -220,7 +222,8 @@ internal class DataApiClass(
         }
         // the annotations included: a class called `OptIn` would otherwise take the name, and
         // the opt-ins of the generated file resolve to it
-        listOf("Unit", "OptIn", "Suppress").forEach { imports.nameOf("kotlin", it) }
+        listOf("Unit", "OptIn", "Suppress", "Deprecated", "DeprecationLevel", "ReplaceWith")
+            .forEach { imports.nameOf("kotlin", it) }
     }
 
     /**
@@ -302,17 +305,75 @@ internal class DataApiClass(
      * keeps the file compiling, at the price of that one declaration not passing the
      * requirement on to its callers.
      */
-    private fun optIns(target: String): String = buildString {
+    private fun optIns(
+        target: String,
+        markers: List<KSDeclaration> = this.markers,
+        optedInto: List<KSDeclaration> = this.optedInto,
+        indent: String = ""
+    ): String = buildString {
         val [repeated, optedIntoInstead] = markers.partition { it.isApplicableBareTo(target) }
         val optIns = (optedInto + optedIntoInstead).map { imports.nameOf(it) }.distinct()
         if (optIns.isNotEmpty()) {
-            +"@OptIn(${optIns.joinToString { "$it::class" }})\n"
+            +"$indent@OptIn(${optIns.joinToString { "$it::class" }})\n"
         }
-        repeated.map { imports.nameOf(it) }.distinct().forEach { +"@$it\n" }
+        repeated.map { imports.nameOf(it) }.distinct().forEach { +"$indent@$it\n" }
     }
+
+    /**
+     * The deprecation of the class, or of the nearest class it is nested in, to be repeated on
+     * the factory, on `copy` and on the builder: a call site names those, never the class, and
+     * would otherwise go on constructing a deprecated class with no warning.
+     *
+     * The replacement is not carried over. It names what to write instead of the class, which
+     * is not what to write instead of a call of its factory.
+     */
+    val deprecation: String = declaration.enclosingChain()
+        .firstNotNullOfOrNull { it.deprecation() }
+        ?.source(imports, withReplacement = false)
+        .orEmpty()
+
+    private val propertyMarkers: Map<String, List<KSDeclaration>> =
+        declaration.propertyOptInMarkers()
+
+    private val propertyDeprecations: Map<String, Deprecation> = declaration.getAllProperties()
+        .mapNotNull { property ->
+            property.deprecation()?.let { property.simpleName.asString() to it }
+        }
+        .toMap()
 
     val properties: List<DataApiProperty> = declaration.primaryConstructor!!.parameters
         .map { DataApiProperty(it, imports) }
+
+    /**
+     * What the builder property mirroring [property] repeats of its annotations, one per line:
+     * its deprecation, replacement included — the builder has a property of every name the
+     * class has — and the opt-in markers it is annotated with, by the rule of [optIns].
+     */
+    fun annotationsOf(property: DataApiProperty, indent: String): String =
+        propertyDeprecations[property.name]
+            ?.source(imports, withReplacement = true, indent = indent)
+            .orEmpty() +
+            optIns(
+                target = "PROPERTY",
+                markers = propertyMarkers[property.name].orEmpty(),
+                optedInto = emptyList(),
+                indent = indent
+            )
+
+    /**
+     * Whether the generated file refers to anything deprecated: the class, a class it is
+     * nested in, a property, or a type one of the properties or type parameters is declared with.
+     *
+     * Such a file suppresses the warnings about it, which are the author's to read where the
+     * class is declared, and under `allWarningsAsErrors` would fail the build in a file nobody
+     * can edit.
+     */
+    val usesDeprecated: Boolean = deprecation.isNotEmpty() ||
+        propertyDeprecations.isNotEmpty() ||
+        declaration.primaryConstructor!!.parameters.any { it.type.resolve().isDeprecated() } ||
+        declaration.typeParameters.any { parameter ->
+            parameter.bounds.any { it.resolve().isDeprecated() }
+        }
 
     /** The KDoc of the annotated class, the source of every `@property` and `@param` tag. */
     val kdoc: ClassKDoc? = parseClassKDoc(declaration.docString)
@@ -334,6 +395,15 @@ internal class DataApiClass(
         if (declaration.enclosingChain().any { it.getVisibility() == Visibility.INTERNAL }) {
             "internal "
         } else public
+
+    /**
+     * The visibility of the factory function, which for a nested class is that of the companion
+     * object it extends as well: a public extension of an `internal` companion does not compile.
+     * An enclosing `object` is already part of [visibility], being one of the enclosing classes.
+     */
+    val factoryVisibility: String =
+        if (declaration.factoryHost()?.getVisibility() == Visibility.INTERNAL) "internal "
+        else visibility
 
     private val propertyVisibilities: Map<String, Visibility> = declaration.getAllProperties()
         .associate { it.simpleName.asString() to it.getVisibility() }
@@ -387,7 +457,7 @@ private fun KSDeclaration.isApplicableBareTo(target: String): Boolean {
 }
 
 /** The name of an enum entry given as an annotation argument, however KSP models it. */
-private fun Any?.enumEntryName(): String = when (this) {
+internal fun Any?.enumEntryName(): String = when (this) {
     is KSType -> declaration.simpleName.asString()
     is KSDeclaration -> simpleName.asString()
     else -> toString().substringAfterLast('.')

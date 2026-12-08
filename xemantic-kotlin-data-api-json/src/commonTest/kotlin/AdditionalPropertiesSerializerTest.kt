@@ -410,6 +410,25 @@ class AdditionalPropertiesSerializerTest {
     }
 
     @Test
+    fun `should not encode the discriminator twice when the bag holds it`() {
+        // given: a bag put together by hand, out of an object decoded as a JSON tree
+        val event: Event = Created(
+            at = 1,
+            what = "thing",
+            additionalProperties = mapOf(
+                "type" to JsonPrimitive("created"),
+                "by" to JsonPrimitive("Bob")
+            )
+        )
+
+        // when
+        val json = Json.encodeToString(event)
+
+        // then
+        assert(json == """{"type":"created","at":1,"what":"thing","by":"Bob"}""")
+    }
+
+    @Test
     fun `should decode a sealed leaf on its own`() {
         // given: what an API returns from an endpoint with a single type of response
         val json = """{"type":"created","at":1,"what":"thing","by":"Bob"}"""

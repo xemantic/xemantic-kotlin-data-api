@@ -1307,4 +1307,107 @@ class DataApiProcessorTest {
         assert(outsideCommonMain.errors.isEmpty())
     }
 
+    @Test
+    fun `should make the factory of a nested class as internal as the companion it extends`() {
+        // given: a public extension of an internal companion object does not compile
+        // when
+        val processing = process(
+            """
+            class Outer {
+                @DataApi
+                class Inner(val value: String)
+            
+                internal companion object
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val declarations = processing.file.lines().filter {
+            it.startsWith("class ") || " fun " in " $it" && !it.startsWith(" ")
+        }
+        assert(
+            declarations == listOf(
+                "class OuterInnerBuilder internal constructor() {",
+                "internal fun Outer.Companion.Inner(block: OuterInnerBuilder.() -> Unit): Outer.Inner =",
+                "fun Outer.Inner.copy(block: OuterInnerBuilder.() -> Unit): Outer.Inner ="
+            )
+        )
+    }
+
+    @Test
+    fun `should carry an opt-in marker of a property onto the builder property mirroring it`() {
+        // given: a property that takes an opt-in to read, and so has to take one to assign
+        // when
+        val processing = process(
+            """
+            @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
+            annotation class ExperimentalAge
+            
+            @DataApi
+            class User(
+                val id: String,
+                @property:ExperimentalAge val age: Int? = null
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        assert(
+            "    var id: String? = null\n\n    @ExperimentalAge\n    var age: Int? = null\n"
+                in processing.file
+        )
+    }
+
+    @Test
+    fun `should carry the deprecation of a class and of a property onto what it generates`() {
+        // given: an error-level deprecation, which fails a generated file that merely names
+        // the class
+        // when
+        val processing = process(
+            """
+            @Deprecated("Use \"Account\" for ${'$'}5", ReplaceWith("Account"), DeprecationLevel.ERROR)
+            @DataApi
+            class Person(
+                val name: String,
+                @Deprecated("Use name", ReplaceWith("name")) val nick: String? = null
+            )
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val file = processing.file
+        assert(file.startsWith("@file:Suppress(\"DEPRECATION\", \"DEPRECATION_ERROR\")\n\npackage sample\n"))
+        // on the builder, the factory and `copy`, with no replacement: none of them is the class
+        assert(
+            file.lines().count {
+                it == "@Deprecated(\"Use \\\"Account\\\" for \\${'$'}5\", level = DeprecationLevel.ERROR)"
+            } == 3
+        )
+        assert("    @Deprecated(\"Use name\", ReplaceWith(\"name\"))\n    var nick: String? = null\n" in file)
+    }
+
+    @Test
+    fun `should suppress the deprecation of a property type in the generated file`() {
+        // when
+        val processing = process(
+            """
+            @Deprecated("Use String")
+            class LegacyName(val value: String)
+            
+            @DataApi
+            class Person(val names: List<LegacyName>)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val file = processing.file
+        assert(file.startsWith("@file:Suppress(\"DEPRECATION\", \"DEPRECATION_ERROR\")\n"))
+        assert("@Deprecated" !in file.substringAfter("\n"))
+    }
+
 }

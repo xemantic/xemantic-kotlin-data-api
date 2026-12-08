@@ -46,6 +46,10 @@ internal fun DataApiClass.source(): String {
         copy(this@source)
     }
     return buildString {
+        if (usesDeprecated) {
+            +"@file:${imports.nameOf("kotlin", "Suppress")}"
+            +"(\"DEPRECATION\", \"DEPRECATION_ERROR\")\n\n"
+        }
         if (packageName.isNotEmpty()) +"package ${packageName.escapedQualified()}\n\n"
         imports.lines.forEach { +"$it\n" }
         +"\n"
@@ -70,6 +74,7 @@ private fun Appendable.builder(model: DataApiClass) {
                 " here; the required ones left unassigned are reported once the block completes."
         ).joinToString("\n\n")
     )
+    +model.deprecation
     +model.classOptIns
     +"@DataApiBuilder\n"
     +"@DataApiDsl\n"
@@ -87,6 +92,7 @@ private fun Appendable.builder(model: DataApiClass) {
 
 private fun Appendable.property(model: DataApiClass, property: DataApiProperty) {
     kdoc(model.docOf(property), indent = "    ")
+    +model.annotationsOf(property, indent = "    ")
     +"    ${model.visibilityOf(property)}var ${property.name.escaped()}:"
     +" ${property.nullableType} = null\n"
 }
@@ -133,8 +139,9 @@ private fun Appendable.factory(model: DataApiClass) {
             REQUIRED_PROPERTY_TAG
         ).joinToString("\n\n")
     )
+    +model.deprecation
     +model.functionOptIns
-    +"${model.visibility}fun ${model.functionTypeParameters}"
+    +"${model.factoryVisibility}fun ${model.functionTypeParameters}"
     +"${model.factoryReceiver}${model.name.escaped()}"
     +"(block: ${model.builderType}.() -> Unit): ${model.classType}${model.whereClause} =\n"
     +"    ${model.builderType}().apply(block).build()\n"
@@ -156,6 +163,7 @@ private fun Appendable.copy(model: DataApiClass) {
             " properties, so it does not change when they do.\n\n$REQUIRED_PROPERTY_TAG"
     )
     // the stub uses neither its receiver nor its block; the body the compiler plugin writes does
+    +model.deprecation
     +model.functionOptIns
     +"@Suppress(\"UNUSED_PARAMETER\", \"UnusedReceiverParameter\")\n"
     +"${model.visibility}fun ${model.functionTypeParameters}${model.classType}.copy"

@@ -416,6 +416,55 @@ class DataApiGradlePluginTest {
     }
 
     @Test
+    fun `should wire the toolchain into an Android project using the built-in Kotlin`() {
+        // given
+        // the Android Gradle plugin compiles Kotlin itself since 9.0, with no Kotlin plugin
+        // applied for this one to wait for
+        val project = ConsumerProject(
+            buildScript = """
+                plugins {
+                    id("com.android.library") version "$ANDROID_PLUGIN_VERSION"
+                    $ksp
+                    $plugin
+                }
+                android {
+                    namespace = "sample"
+                    compileSdk = 36
+                }
+                tasks.register("wiring") {
+                    val wired = listOf(
+                        "api", "ksp", "kspTest", "kspPluginClasspath",
+                        "kotlinCompilerPluginClasspathDebug"
+                    ).associateWith { name ->
+                        configurations[name].allDependencies.map { it.name }
+                            .filter { it.startsWith("xemantic-kotlin-data-api") }
+                    }
+                    doLast { wired.forEach { (name, artifacts) -> println("${'$'}name=${'$'}artifacts") } }
+                }
+            """.trimIndent()
+        ).apply {
+            // a daemon of its own, as for the other project applying the Android plugin
+            file("gradle.properties", "org.gradle.jvmargs=-XX:MaxMetaspaceSize=1g")
+        }
+
+        // when
+        val result = project.build("wiring", "-q")
+
+        // then
+        val wiring = result.output.lines().filter { "=[" in it }
+        assert(
+            wiring == listOf(
+                "api=[xemantic-kotlin-data-api-annotations]",
+                "ksp=[xemantic-kotlin-data-api-ksp]",
+                "kspTest=[xemantic-kotlin-data-api-ksp]",
+                // a classpath of KSP's own, however much it is named like the two above
+                "kspPluginClasspath=[]",
+                "kotlinCompilerPluginClasspathDebug=[xemantic-kotlin-data-api-compiler-plugin]"
+            )
+        )
+    }
+
+    @Test
     fun `should require the KSP plugin`() {
         // given
         val project = jvmProject(plugins = "")

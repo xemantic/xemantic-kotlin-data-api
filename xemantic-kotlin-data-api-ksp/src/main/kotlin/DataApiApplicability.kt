@@ -16,13 +16,16 @@
 
 package com.xemantic.kotlin.data.api.ksp
 
+import com.google.devtools.ksp.getConstructors
 import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.isLocal
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.symbol.ClassKind
+import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.Modifier
@@ -89,6 +92,18 @@ internal fun KSClassDeclaration.dataApiViolation(
             "'${it.simpleName.asString()}', which is out of reach — its builder is generated " +
             "into a file of its own, which could not refer to the marker"
     }
+    propertyOptInMarkers().values.flatten().firstOrNull { it.isOutOfReach() }?.let {
+        return "'@DataApi' is not applicable to a class with a property requiring an opt-in to " +
+            "'${it.simpleName.asString()}', which is out of reach — its builder is generated " +
+            "into a file of its own, which could not refer to the marker"
+    }
+    // a hidden declaration is one no source can name, a generated file included
+    enclosingChain().firstOrNull { it.deprecation()?.level == "HIDDEN" }?.let {
+        val subject = if (it == this) "a class"
+        else "a class nested in '${it.simpleName.asString()}', which is"
+        return "'@DataApi' is not applicable to $subject deprecated with 'DeprecationLevel.HIDDEN' " +
+            "— its builder is generated into a file of its own, which could not refer to it"
+    }
     factoryHostViolation()?.let { return it }
     // the builder is a sibling of the class rather than nested in it, so its name is taken from
     // the package: left to collide, the clash is reported as a redeclaration inside a generated
@@ -148,21 +163,35 @@ internal fun KSClassDeclaration.dataApiViolation(
 
     // inside its module the constructor is as visible as the factory, and a call with nothing
     // but a lambda — `Handler { … }` — fits both once a lambda is all the constructor needs
-    val last = constructor.parameters.lastOrNull()
-    if (
-        last != null &&
-        last.type.resolve().isFunction() &&
-        constructor.parameters.dropLast(1).all { it.hasDefault }
-    ) {
-        val lastName = last.name?.asString()
+    if (constructor.isCallableWithLambda()) {
+        val lastName = constructor.parameters.last().name?.asString()
         return "'@DataApi' does not support a primary constructor that a single lambda can " +
             "call, but the last property of '$name', '$lastName', is a function and no other " +
             "property is required — inside its module '$name { … }' would be ambiguous between " +
             "that constructor and the generated factory; declare '$lastName' ahead of another " +
             "property"
     }
+    // every other constructor is lowered to `internal` like the primary one, and is as visible
+    // inside the module — but for one declared `private` or `protected`, which stays that
+    getConstructors()
+        .filter { it != constructor && it.getVisibility() in ASSIGNABLE_VISIBILITIES }
+        .firstOrNull { it.isCallableWithLambda() }
+        ?.let {
+            val lastName = it.parameters.last().name?.asString()
+            return "'@DataApi' does not support a constructor that a single lambda can call, " +
+                "but a secondary constructor of '$name' takes a function as its last " +
+                "parameter, '$lastName', and requires no other — inside its module " +
+                "'$name { … }' would be ambiguous between that constructor and the generated " +
+                "factory"
+        }
 
     return null
+}
+
+/** Whether a call passing nothing but a trailing lambda fits this constructor. */
+private fun KSFunctionDeclaration.isCallableWithLambda(): Boolean {
+    val last = parameters.lastOrNull() ?: return false
+    return last.type.resolve().isFunction() && parameters.dropLast(1).all { it.hasDefault }
 }
 
 /** Whether a lambda can be passed where this type is expected, a type alias looked through. */
@@ -227,8 +256,28 @@ internal fun KSClassDeclaration.enclosingChain(): List<KSClassDeclaration> =
  * class, a class it is nested in, or its primary constructor is annotated with.
  */
 internal fun KSClassDeclaration.optInMarkers(): List<KSDeclaration> =
-    (enclosingChain() + listOfNotNull(primaryConstructor))
-        .flatMap { it.annotations }
+    (enclosingChain() + listOfNotNull(primaryConstructor)).optInMarkers()
+
+/**
+ * The opt-in markers a single primary constructor property requires of whatever reads or assigns
+ * it, keyed by the name of the property, one requiring none left out.
+ *
+ * A marker is looked for on the constructor parameter and on the property it declares: which of
+ * the two an annotation written in front of `val` ends up on depends on its targets.
+ */
+internal fun KSClassDeclaration.propertyOptInMarkers(): Map<String, List<KSDeclaration>> {
+    val properties = getAllProperties().associateBy { it.simpleName.asString() }
+    return primaryConstructor?.parameters.orEmpty()
+        .mapNotNull { parameter ->
+            val name = parameter.name?.asString() ?: return@mapNotNull null
+            name to listOfNotNull(parameter, properties[name]).optInMarkers()
+        }
+        .filter { it.second.isNotEmpty() }
+        .toMap()
+}
+
+private fun List<KSAnnotated>.optInMarkers(): List<KSDeclaration> =
+    flatMap { it.annotations }
         .map { it.annotationType.resolve().declaration }
         .filter { marker -> marker.annotations.any { it.isAnnotation("kotlin.RequiresOptIn") } }
         .distinct()

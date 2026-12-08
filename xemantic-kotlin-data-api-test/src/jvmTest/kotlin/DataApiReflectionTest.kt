@@ -41,6 +41,7 @@ class DataApiReflectionTest {
 
     @Test
     fun `should lower the primary constructor to internal`() {
+        // then
         assert(Person::class.primaryConstructor!!.visibility == KVisibility.INTERNAL)
     }
 

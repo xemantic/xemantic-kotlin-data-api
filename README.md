@@ -103,13 +103,13 @@ Since those functions stay in the ABI, a reordered `data` class keeps mis-feedin
 
 ## Usage
 
-Apply the Gradle plugin next to [KSP](https://kotlinlang.org/docs/ksp-overview.html) and one of the Kotlin plugins (`multiplatform`, `jvm` or `android`):
+Apply the Gradle plugin next to [KSP](https://kotlinlang.org/docs/ksp-overview.html) and one of the Kotlin plugins (`multiplatform`, `jvm` or `android`), or to an Android project compiling Kotlin with the support built into the Android Gradle plugin since 9.0:
 
 ```kotlin
 plugins {
     kotlin("multiplatform") version "2.5.0"
     id("com.google.devtools.ksp") version "2.3.15"
-    id("com.xemantic.kotlin.data.api") version "0.4.0"
+    id("com.xemantic.kotlin.data.api") version "0.5.0"
 }
 ```
 
@@ -210,6 +210,7 @@ val payload = Payload.Base64 {
 The enclosing class has to **declare** the `companion object`: an extension needs a receiver, and nothing here can add a companion to a class you did not annotate.
 Forgetting it is a build error naming the fix.
 An enclosing `object` needs nothing, and classes can be nested several levels deep, each level declaring its own companion.
+An `internal companion object` makes the factory `internal` too, an extension being no more visible than what it extends: the class can then be built inside its module only.
 
 The builder of a nested class is named after the whole path — `PayloadBase64Builder` — and, like `copy`, its factory needs an import of its own at a call site in another package: `import your.pkg.Base64`.
 
@@ -477,6 +478,8 @@ val content = Json.decodeFromString<Content>(
 The class discriminator is not an additional property.
 A property named like the discriminator — `type`, or whatever `@JsonClassDiscriminator` on the base or `classDiscriminator` of the `Json` instance says — is left out of the bag when it holds the serial name of the class.
 That applies to a leaf decoded on its own too, as `Json.decodeFromString<TextContent>(…)`, where there is nothing polymorphic to consume the discriminator: such a leaf is the one case in which a decoded object is not written back whole, the discriminator being written only when the leaf is encoded as its base.
+Encoding follows the same rule: an entry of the bag named like the discriminator and holding the serial name of the class is not written, the encoder of the base writing the discriminator itself.
+An entry named like the discriminator and holding anything else — `"type": "other"` in the bag of a `TextContent` — is written as any other additional property, which is what a class encoded on its own needs, and puts the key into the object twice when the class is encoded as its base: keep such an entry out of the bag of a polymorphic leaf.
 
 The serializer works with JSON only, and says so when handed another format.
 
@@ -497,9 +500,11 @@ In particular the class must not be:
 * a class nested in a class that declares no `companion object` of its own,
 * a class with a `private` primary constructor, which the builder — a file of its own — could not call,
 * a class whose primary constructor a single lambda can call — its last property is a function and no other is required — since inside the module `Handler { … }` would then be as much a call of that constructor as of the generated factory; declare the function ahead of another property,
+* a class with a secondary constructor a single lambda can call, for the same reason, unless that constructor is `private` or `protected`,
 * one of two classes whose builders would share a name, the nesting path being run together: `Payload.Text` and a top-level `PayloadText` both ask for `PayloadTextBuilder`,
 * a class overriding an `equals` that is not the one of `Any` — an interface's `equals(other: Money)` — without overriding `equals(other: Any?)` as well, which would leave it with identity equality next to a generated `hashCode`,
-* a class annotated with a `private` or `protected` opt-in marker — itself, a class it is nested in, or its primary constructor — which the builder could not name,
+* a class annotated with a `private` or `protected` opt-in marker — itself, a class it is nested in, its primary constructor or one of its properties — which the builder could not name,
+* a class deprecated with `DeprecationLevel.HIDDEN`, or nested in one, which the builder could not name either,
 * a class inheriting an `equals`, `hashCode` or `toString` that a superclass declares `final`.
 
 In a multiplatform project a `@DataApi` class has to live in `commonMain`: the builders are generated in a single pass over the common code, and a class declared in another source set is reported as having none.
@@ -518,6 +523,12 @@ tasks.matching { it.name.startsWith("runKtlint") }.configureEach {
 An `@OptIn` on the class, on a class it is nested in, on its file, or on its primary constructor or one of the parameters, is repeated on everything generated for it, so a property type that needs an opt-in does not break a generated file.
 An `@OptIn` of a marker the generated file could not name, a `private` one, is left out.
 An opt-in marker the class, an enclosing class or the primary constructor is annotated with is repeated as well, wherever its `@Target` allows it; a generated declaration it cannot annotate, or a marker taking arguments, gets an `@OptIn` of the marker instead.
+A marker on a single property is repeated on the builder property mirroring it, so assigning the property takes the opt-in that reading it does.
+
+A `@Deprecated` class has its deprecation repeated on the factory function, on `copy` and on the builder, which are what a call site names: `Person { … }` is then reported like any other use of `Person`.
+The `replaceWith` is left behind, naming what to write instead of the class rather than instead of a call of its factory.
+A `@Deprecated` property has its deprecation repeated on the builder property, `replaceWith` included, the builder having a property of every name the class has.
+A generated file referring to anything deprecated — the class, a property, the type of one — suppresses the warnings about it, which are yours to read where the class is declared and would otherwise fail a build with `allWarningsAsErrors` in a file you cannot edit.
 
 ## Documentation
 

@@ -310,4 +310,20 @@ class DataApiApplicabilityTest {
         assert(result.succeeded)
     }
 
+    @Test
+    fun `should accept a private secondary constructor a single lambda can call`() {
+        // when: a private constructor is not lowered, and stays out of reach of a call site
+        val result = compile(
+            """
+            @DataApi
+            class Task(val name: String, val action: () -> Unit) {
+                private constructor(action: () -> Unit) : this("default", action)
+            }
+            """.trimIndent()
+        )
+
+        // then
+        assert(result.succeeded)
+    }
+
 }

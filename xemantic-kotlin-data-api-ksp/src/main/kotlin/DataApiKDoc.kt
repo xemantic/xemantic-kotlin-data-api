@@ -70,7 +70,8 @@ private val TAGS_WITH_SUBJECT = setOf(
     PROPERTY_TAG, PARAM_TAG, "throws", "exception", "see", "sample"
 )
 
-private val TAG_START = Regex("""^@([A-Za-z][A-Za-z0-9_]*)\s*(.*)$""")
+// the subject may be given in brackets, `@param[name]`, the form KDoc offers next to `@param name`
+private val TAG_START = Regex("""^@([A-Za-z][A-Za-z0-9_]*)(?:\[([^]]*)])?\s*(.*)$""")
 
 private val FENCE = Regex("""^(```|~~~)""")
 
@@ -104,11 +105,16 @@ internal fun parseClassKDoc(docString: String?): ClassKDoc? {
 }
 
 private fun List<String>.toTag(): KDocTag {
-    val [name, rest] = TAG_START.matchEntire(first().trim())!!.destructured
-    val hasSubject = name in TAGS_WITH_SUBJECT
+    val [name, bracketed, rest] = TAG_START.matchEntire(first().trim())!!.destructured
+    // a bracketed subject leaves the whole rest of the line to the text
+    val hasSubject = name in TAGS_WITH_SUBJECT && bracketed.isEmpty()
     return KDocTag(
         name = name,
-        subject = if (hasSubject) rest.substringBefore(' ').ifEmpty { null } else null,
+        subject = when {
+            bracketed.isNotEmpty() -> bracketed.trim()
+            hasSubject -> rest.substringBefore(' ').ifEmpty { null }
+            else -> null
+        },
         body = (
             listOf(if (hasSubject) rest.substringAfter(' ', missingDelimiterValue = "") else rest)
                 + drop(1)
