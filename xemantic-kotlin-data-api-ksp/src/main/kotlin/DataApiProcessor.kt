@@ -26,6 +26,7 @@ import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSType
+import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Visibility
@@ -345,6 +346,13 @@ internal class DataApiClass(
         .map { DataApiProperty(it, imports) }
 
     /**
+     * The default value of the factory's block, there only for a class with no required
+     * property: `Person()` then builds what `Person { }` does. With a required property that
+     * call could do nothing but throw, so it is left not compiling.
+     */
+    val blockDefault: String = if (properties.none { it.required }) " = {}" else ""
+
+    /**
      * What the builder property mirroring [property] repeats of its annotations, one per line:
      * its deprecation, replacement included — the builder has a property of every name the
      * class has — and the opt-in markers it is annotated with, by the rule of [optIns].
@@ -481,4 +489,22 @@ internal class DataApiProperty(
     /** The builder holds every property nullable, whatever the constructor declared. */
     val nullableType: String = parameter.type.resolve().makeNullable().source(imports)
 
+    /**
+     * Whether the builder refuses to build with this property left unassigned: it has no default
+     * value, and is not nullable either, a nullable one being `null` unless assigned.
+     *
+     * That is the rule the compiler plugin applies in `build()`. A property typed as a bare type
+     * parameter is required by it too — it may hold `null`, but only one that was assigned.
+     */
+    val required: Boolean = !parameter.hasDefault && !parameter.type.resolve().isNullable()
+
+}
+
+/** Whether this type is marked nullable, by itself or by a type alias it is declared through. */
+private fun KSType.isNullable(): Boolean {
+    var type = this
+    while (true) {
+        if (type.isMarkedNullable) return true
+        type = (type.declaration as? KSTypeAlias)?.type?.resolve() ?: return false
+    }
 }

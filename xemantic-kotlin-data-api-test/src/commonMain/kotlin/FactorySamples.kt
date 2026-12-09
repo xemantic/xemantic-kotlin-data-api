@@ -131,3 +131,26 @@ class Catalog {
     }
 
 }
+
+/**
+ * A `@DataApi` class with no required property — every one either has a default value or is
+ * nullable — whose factory can therefore be called with no block at all: `Retry()` builds what
+ * `Retry { }` does. The same goes for one nested in a class, as `Client.Options()`.
+ */
+@DataApi
+class Retry(
+    val attempts: Int = 3,
+    val delayMillis: Long?
+)
+
+class Client {
+
+    @DataApi
+    class Options(
+        val timeoutSeconds: Int = 30,
+        val proxy: String?
+    )
+
+    companion object
+
+}

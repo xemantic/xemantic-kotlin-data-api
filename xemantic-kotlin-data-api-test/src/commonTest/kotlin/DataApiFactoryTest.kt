@@ -191,6 +191,32 @@ class DataApiFactoryTest {
     }
 
     @Test
+    fun `should build a class with no required property without a block`() {
+        // when
+        val retry = Retry()
+
+        // then
+        retry should {
+            have(attempts == 3)
+            have(delayMillis == null)
+        }
+        assert(retry == Retry { })
+    }
+
+    @Test
+    fun `should build a nested class with no required property without a block`() {
+        // when
+        val options = Client.Options()
+
+        // then
+        options should {
+            have(timeoutSeconds == 30)
+            have(proxy == null)
+        }
+        assert(options == Client.Options { })
+    }
+
+    @Test
     fun `should build a class named after a generated member`() {
         // when: `copy` is both this class's name — and so its factory's — and the name of the
         // extension generated for every `@DataApi` class
