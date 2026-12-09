@@ -383,7 +383,9 @@ class DataApiGradlePluginTest {
         // given
         // inside its own module such a call may as well resolve to the constructor, which is
         // `internal` there; in another module only the factory is left, and for a nested class
-        // it has to be reached past a constructor that fits the call but cannot be seen
+        // it has to be reached past a constructor that fits the call but cannot be seen. A
+        // top-level class with a single defaulted property is the one whose factory takes no
+        // default block, being ambiguous with the constructor inside the module otherwise
         val project = ConsumerProject(
             settings = """include(":library", ":app")""",
             buildScript = """
@@ -422,6 +424,11 @@ class DataApiGradlePluginTest {
                     companion object
                 
                 }
+                
+                @DataApi
+                class Timeout(val seconds: Int = 30)
+                
+                fun defaults(): List<Any> = listOf(Retry(), Client.Options(), Timeout())
                 """.trimIndent()
             )
             file(
@@ -443,8 +450,11 @@ class DataApiGradlePluginTest {
                 import sample.Client
                 import sample.Options
                 import sample.Retry
+                import sample.Timeout
                 
                 fun retry(): Retry = Retry()
+                
+                fun timeout(): Timeout = Timeout { }
                 
                 fun options(): Client.Options = Client.Options()
                 """.trimIndent()

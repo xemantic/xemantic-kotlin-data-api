@@ -217,6 +217,41 @@ class DataApiFactoryTest {
     }
 
     @Test
+    fun `should build a class whose constructor fits a call with no arguments`() {
+        // when: each call fits the constructor too, which is `internal`, and so visible here
+        val timeout = Timeout()
+        val backoff = Backoff()
+        val limits = Client.Limits()
+
+        // then
+        assert(timeout == Timeout { })
+        assert(timeout.seconds == 30)
+        assert(backoff == Backoff { })
+        backoff should {
+            have(attempts == 3)
+            have(delayMillis == 100L)
+        }
+        assert(limits == Client.Limits { })
+        assert(limits.requestsPerSecond == 10)
+    }
+
+    @Test
+    fun `should leave a call with no arguments to a hand-written overload`() {
+        // when
+        val schedule = Schedule()
+
+        // then: the defaults of the overload, not those of the class
+        schedule should {
+            have(attempts == 5)
+            have(delayMillis == 2000L)
+        }
+        Schedule { } should {
+            have(attempts == 3)
+            have(delayMillis == null)
+        }
+    }
+
+    @Test
     fun `should build a class named after a generated member`() {
         // when: `copy` is both this class's name — and so its factory's — and the name of the
         // extension generated for every `@DataApi` class
