@@ -1337,6 +1337,120 @@ class DataApiProcessorTest {
     }
 
     @Test
+    fun `should default the block of a factory only where no property is required`() {
+        // given: `Retry()` for `Retry { }`, which with a required property could only throw
+        // when
+        val processing = process(
+            """
+            typealias Label = String?
+            
+            @DataApi
+            class Empty
+            
+            @DataApi
+            class Retry(val attempts: Int = 3, val delay: Long?, val label: Label)
+            
+            @DataApi
+            class Named(val name: String, val attempts: Int = 3)
+            
+            @DataApi
+            class Box<T>(val value: T)
+            
+            @DataApi
+            class NullableBox<T>(val value: T?)
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val factories = processing.generated.values
+            .flatMap { it.lines() }
+            .filter { it.startsWith("fun ") && ".copy(" !in it }
+            .sorted()
+        assert(
+            factories == listOf(
+                // a type parameter may be instantiated nullable, but holds no null unassigned
+                "fun <T> Box(block: BoxBuilder<T>.() -> Unit): Box<T> =",
+                "fun <T> NullableBox(block: NullableBoxBuilder<T>.() -> Unit = {}): NullableBox<T> =",
+                "fun Empty(block: EmptyBuilder.() -> Unit = {}): Empty =",
+                "fun Named(block: NamedBuilder.() -> Unit): Named =",
+                "fun Retry(block: RetryBuilder.() -> Unit = {}): Retry ="
+            )
+        )
+    }
+
+    @Test
+    fun `should not default the block of a factory where a call with no arguments is taken`() {
+        // given: classes with no required property, whose `Name()` already means something the
+        // factory would be ambiguous with, or would silently be called instead of
+        // when
+        val processing = process(
+            """
+            @DataApi
+            class Single(val attempts: Int = 3)
+            
+            @DataApi
+            class Pair(val attempts: Int = 3, val delay: Long = 100)
+            
+            class Outer {
+            
+                @DataApi
+                class Single(val attempts: Int = 3)
+            
+                @DataApi
+                class Secondary(val attempts: Int = 3, val delay: Long = 100) {
+                    constructor(vararg delays: Long) : this(delays.size, delays.sum())
+                }
+            
+                companion object
+            
+            }
+            
+            @DataApi
+            class Secondary(val attempts: Int = 3, val delay: Long = 100) {
+                constructor(name: String = "default") : this(name.length, 100)
+            }
+            
+            @DataApi
+            class Tuned(val attempts: Int = 3, val delay: Long = 100)
+            
+            fun Tuned(delaySeconds: Int = 2, attempts: Int = 5): Tuned = Tuned {
+                this.attempts = attempts
+                delay = delaySeconds * 1000L
+            }
+            
+            @DataApi
+            class Parsed(val attempts: Int = 3, val delay: Long = 100)
+            
+            fun Parsed(text: String): Parsed = Parsed { attempts = text.toInt() }
+            """.trimIndent()
+        )
+
+        // then
+        assert(processing.succeeded)
+        val factories = processing.generated.values
+            .flatMap { it.lines() }
+            .filter { it.startsWith("fun ") && ".copy(" !in it }
+            .sorted()
+        assert(
+            factories == listOf(
+                // a secondary constructor answering the call, which builds something else
+                "fun Outer.Companion.Secondary(block: OuterSecondaryBuilder.() -> Unit): Outer.Secondary =",
+                // the factory of a nested class is never ambiguous with the constructor
+                "fun Outer.Companion.Single(block: OuterSingleBuilder.() -> Unit = {}): Outer.Single =",
+                "fun Pair(block: PairBuilder.() -> Unit = {}): Pair =",
+                // an overload that takes an argument is no rival
+                "fun Parsed(block: ParsedBuilder.() -> Unit = {}): Parsed =",
+                "fun Secondary(block: SecondaryBuilder.() -> Unit): Secondary =",
+                // the constructor leaves one default value unsaid, exactly as the factory would
+                "fun Single(block: SingleBuilder.() -> Unit): Single =",
+                // a hand-written overload answering the call
+                "fun Tuned(block: TunedBuilder.() -> Unit): Tuned ="
+            )
+        )
+    }
+
+    @Test
     fun `should carry an opt-in marker of a property onto the builder property mirroring it`() {
         // given: a property that takes an opt-in to read, and so has to take one to assign
         // when

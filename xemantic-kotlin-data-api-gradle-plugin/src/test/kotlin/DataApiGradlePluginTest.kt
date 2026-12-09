@@ -379,6 +379,93 @@ class DataApiGradlePluginTest {
     }
 
     @Test
+    fun `should build a class with no required property without a block in another module`() {
+        // given
+        // inside its own module such a call may as well resolve to the constructor, which is
+        // `internal` there; in another module only the factory is left, and for a nested class
+        // it has to be reached past a constructor that fits the call but cannot be seen. A
+        // top-level class with a single defaulted property is the one whose factory takes no
+        // default block, being ambiguous with the constructor inside the module otherwise
+        val project = ConsumerProject(
+            settings = """include(":library", ":app")""",
+            buildScript = """
+                plugins {
+                    kotlin("jvm") version "$KOTLIN_VERSION" apply false
+                    $ksp apply false
+                    $plugin apply false
+                }
+            """.trimIndent()
+        ).apply {
+            file(
+                "library/build.gradle.kts",
+                """
+                plugins {
+                    kotlin("jvm")
+                    id("com.google.devtools.ksp")
+                    id("com.xemantic.kotlin.data.api")
+                }
+                """.trimIndent()
+            )
+            file(
+                "library/src/main/kotlin/Retry.kt",
+                """
+                package sample
+                
+                import com.xemantic.kotlin.data.api.DataApi
+                
+                @DataApi
+                class Retry(val attempts: Int = 3, val delayMillis: Long? = null)
+                
+                class Client {
+                
+                    @DataApi
+                    class Options(val timeoutSeconds: Int = 30)
+                
+                    companion object
+                
+                }
+                
+                @DataApi
+                class Timeout(val seconds: Int = 30)
+                
+                fun defaults(): List<Any> = listOf(Retry(), Client.Options(), Timeout())
+                """.trimIndent()
+            )
+            file(
+                "app/build.gradle.kts",
+                """
+                plugins {
+                    kotlin("jvm")
+                }
+                dependencies {
+                    implementation(project(":library"))
+                }
+                """.trimIndent()
+            )
+            file(
+                "app/src/main/kotlin/Main.kt",
+                """
+                package app
+                
+                import sample.Client
+                import sample.Options
+                import sample.Retry
+                import sample.Timeout
+                
+                fun retry(): Retry = Retry()
+                
+                fun timeout(): Timeout = Timeout { }
+                
+                fun options(): Client.Options = Client.Options()
+                """.trimIndent()
+            )
+        }
+
+        // then
+        project.build(":app:compileKotlin")
+    }
+
+    @Test
     fun `should explain a multiplatform project whose only target is Android`() {
         // given
         // KSP has no single task for an Android target to hand the processor to, so the

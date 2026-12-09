@@ -131,3 +131,66 @@ class Catalog {
     }
 
 }
+
+/**
+ * A `@DataApi` class with no required property — every one either has a default value or is
+ * nullable — whose factory can therefore be called with no block at all: `Retry()` builds what
+ * `Retry { }` does. The same goes for one nested in a class, as `Client.Options()`.
+ */
+@DataApi
+class Retry(
+    val attempts: Int = 3,
+    val delayMillis: Long?
+)
+
+class Client {
+
+    @DataApi
+    class Options(
+        val timeoutSeconds: Int = 30,
+        val proxy: String?
+    )
+
+    /** Nested, with nothing but one defaulted property: the constructor fits `Client.Limits()`. */
+    @DataApi
+    class Limits(val requestsPerSecond: Int = 10)
+
+    companion object
+
+}
+
+/**
+ * A class with nothing but one defaulted property, whose factory takes no default block: inside
+ * this module `Timeout()` would be ambiguous between the two, the constructor being callable
+ * with no arguments as well, and leaving just as many default values unsaid.
+ */
+@DataApi
+class Timeout(val seconds: Int = 30)
+
+/**
+ * A class with nothing but defaulted properties, and more than one: `Backoff()` fits its
+ * constructor as much as its factory, and is the factory.
+ */
+@DataApi
+class Backoff(
+    val attempts: Int = 3,
+    val delayMillis: Long = 100
+)
+
+/**
+ * A class with a convenience overload of its own, callable with no arguments, which the
+ * factory leaves `Schedule()` to by taking no default block.
+ */
+@DataApi
+class Schedule(
+    val attempts: Int = 3,
+    val delayMillis: Long?
+)
+
+fun Schedule(
+    delaySeconds: Int = 2,
+    attempts: Int = 5
+): Schedule = Schedule {
+    this.attempts = attempts
+    delayMillis = delaySeconds * 1000L
+}

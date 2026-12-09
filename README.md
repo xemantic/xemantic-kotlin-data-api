@@ -228,6 +228,17 @@ Note what this trades away.
 With a `data` class, adding a required property breaks every call site at *compile* time, which is precisely why the constructor cannot evolve; here the same addition leaves callers compiling and moves the failure to `build()` at runtime.
 That is the point — the class becomes free to grow — but a property added as required is a change consumers discover when they run the code, not when they build it, so grow the model with nullable or defaulted properties wherever the payload allows it.
 
+A class with **no required property** can be built with no block at all, the block of its factory then having a default value: `Retry()` is `Retry { }`.
+With a required property there is no such default, a call with no block being one that could only throw, so `Person()` does not compile.
+A property losing its default is therefore a compile error at every `Retry()`, and at no `Retry { … }`.
+It is a binary incompatible change as well: a caller of `Retry()` compiled against the earlier version fails with a `NoSuchMethodError` until it is recompiled, where a caller of `Retry { … }` goes on working, and is told by `build()` which property is missing.
+
+The default is also left out wherever `Retry()` already means something else, which the factory would otherwise be ambiguous with, or would quietly be called instead of:
+
+- a top-level class whose single property has a default value — inside its own module `Timeout()` is a call of the constructor, which builds the same value, and in another module it is written `Timeout { }`;
+- a class with a secondary constructor that can be called with no arguments;
+- a class whose package declares a function of the same name that can be called with no arguments, such as a convenience overload of your own, `fun Retry(attempts: Int = 5, delayMillis: Long = 100)`.
+
 ### Nesting
 
 Because each `@DataApi` type contributes its own DSL, a nested model reads like the payload it describes:

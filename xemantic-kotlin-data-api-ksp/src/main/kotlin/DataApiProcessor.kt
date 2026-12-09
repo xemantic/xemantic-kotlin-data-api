@@ -16,6 +16,7 @@
 
 package com.xemantic.kotlin.data.api.ksp
 
+import com.google.devtools.ksp.getConstructors
 import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.processing.Dependencies
 import com.google.devtools.ksp.processing.Resolver
@@ -25,7 +26,9 @@ import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSType
+import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.KSValueParameter
 import com.google.devtools.ksp.symbol.Visibility
@@ -161,7 +164,8 @@ class DataApiProcessor(
         val model = DataApiClass(
             declaration = this,
             explicitApi = environment.options[EXPLICIT_API_OPTION].toBoolean(),
-            imports = Imports(packageName) { resolver.declares(this, it) }
+            imports = Imports(packageName) { resolver.declares(this, it) },
+            emptyCallTaken = isEmptyCallTaken(resolver)
         )
         environment.codeGenerator
             .createNewFile(
@@ -196,7 +200,9 @@ private fun Resolver.declares(sibling: KSClassDeclaration, simpleName: String): 
 internal class DataApiClass(
     val declaration: KSClassDeclaration,
     explicitApi: Boolean,
-    val imports: Imports
+    val imports: Imports,
+    /** Whether a call with no arguments already means something — see [isEmptyCallTaken]. */
+    emptyCallTaken: Boolean = false
 ) {
 
     /** `public`, where the module's explicit API mode asks for it to be spelled out — see [EXPLICIT_API_OPTION]. */
@@ -345,6 +351,17 @@ internal class DataApiClass(
         .map { DataApiProperty(it, imports) }
 
     /**
+     * The default value of the factory's block, there only for a class with no required
+     * property: `Person()` then builds what `Person { }` does. With a required property that
+     * call could do nothing but throw, so it is left not compiling.
+     *
+     * Nor is it there where `Person()` already means something else, which the default would
+     * tie with or quietly take over — see [isEmptyCallTaken].
+     */
+    val blockDefault: String =
+        if (properties.none { it.required } && !emptyCallTaken) " = {}" else ""
+
+    /**
      * What the builder property mirroring [property] repeats of its annotations, one per line:
      * its deprecation, replacement included — the builder has a property of every name the
      * class has — and the opt-in markers it is annotated with, by the rule of [optIns].
@@ -481,4 +498,65 @@ internal class DataApiProperty(
     /** The builder holds every property nullable, whatever the constructor declared. */
     val nullableType: String = parameter.type.resolve().makeNullable().source(imports)
 
+    /**
+     * Whether the builder refuses to build with this property left unassigned: it has no default
+     * value, and is not nullable either, a nullable one being `null` unless assigned.
+     *
+     * That is the rule the compiler plugin applies in `build()`. A property typed as a bare type
+     * parameter is required by it too — it may hold `null`, but only one that was assigned.
+     */
+    val required: Boolean = !parameter.hasDefault && !parameter.type.resolve().isNullable()
+
 }
+
+/**
+ * Whether this type is marked nullable, by itself or by a type alias it is declared through.
+ *
+ * The arguments of an alias have no say in it: an alias cannot expand to one of its own type
+ * parameters — `typealias Id<T> = T` is an error — so none is nullable through an argument.
+ */
+private fun KSType.isNullable(): Boolean {
+    var type = this
+    while (true) {
+        if (type.isMarkedNullable) return true
+        type = (type.declaration as? KSTypeAlias)?.type?.resolve() ?: return false
+    }
+}
+
+/**
+ * Whether a call of the class's name with no arguments — `Person()` — already means something
+ * other than building it from its defaults, so that the factory cannot take a default block.
+ *
+ * Overload resolution prefers the candidate leaving the fewest default values unsaid, and a
+ * factory with a default block leaves one. Measured, each of these against it:
+ *
+ * - the constructor of a top-level class with a single property, a defaulted one, leaves one as
+ *   well, and inside the module — where the constructor is `internal`, and so a candidate — the
+ *   call is an "Overload resolution ambiguity". With more properties the factory wins, with none
+ *   the constructor does, and both build the same value. A nested class is free of all that:
+ *   its factory is an extension, which a constructor is always preferred to.
+ * - a secondary constructor callable with no arguments is tied with in the same way, or loses
+ *   to the factory once it leaves two values unsaid — a call that went on compiling while
+ *   building something else. One taking no parameters wins instead, but only inside the module,
+ *   the same call building another value outside of it.
+ * - a function of the same name, a hand-written convenience overload, likewise.
+ */
+private fun KSClassDeclaration.isEmptyCallTaken(resolver: Resolver): Boolean {
+    val primary = primaryConstructor
+    val nested = parentDeclaration is KSClassDeclaration
+    if (!nested && primary?.parameters?.singleOrNull()?.hasDefault == true) return true
+    if (getConstructors().any { it != primary && it.isCallableWithNoArguments() }) return true
+    val pkg = packageName.asString()
+    val name = simpleName.asString()
+    return resolver
+        .getFunctionDeclarationsByName(
+            // the root package has no name to put a dot after
+            name = resolver.getKSNameFromString(if (pkg.isEmpty()) name else "$pkg.$name"),
+            includeTopLevel = true
+        )
+        // the factory of a nested class is an extension, which a plain function is no rival of
+        .any { (it.extensionReceiver != null) == nested && it.isCallableWithNoArguments() }
+}
+
+private fun KSFunctionDeclaration.isCallableWithNoArguments(): Boolean =
+    parameters.all { it.hasDefault || it.isVararg }

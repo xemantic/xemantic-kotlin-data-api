@@ -143,7 +143,8 @@ private fun Appendable.factory(model: DataApiClass) {
     +model.functionOptIns
     +"${model.factoryVisibility}fun ${model.functionTypeParameters}"
     +"${model.factoryReceiver}${model.name.escaped()}"
-    +"(block: ${model.builderType}.() -> Unit): ${model.classType}${model.whereClause} =\n"
+    +"(block: ${model.builderType}.() -> Unit${model.blockDefault}):"
+    +" ${model.classType}${model.whereClause} =\n"
     +"    ${model.builderType}().apply(block).build()\n"
 }
 
